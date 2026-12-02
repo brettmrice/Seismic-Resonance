@@ -79,6 +79,17 @@ function depthColorRGB(depth) {
   return [56, 189, 248];                  // Deep: Abyssal Cyan
 }
 
+/**
+ * Maps earthquake magnitude (M0.5–M6.5+) to font weight (400–800) and size (9.5–18px).
+ */
+function magBadgeMetrics(mag) {
+  const t = Math.max(0, Math.min(1, ((mag ?? 1) - 0.5) / 6));
+  return {
+    weight: Math.round(400 + t * 400),
+    sizePx: +(9.5 + t * 8.5).toFixed(2),
+  };
+}
+
 function formatSpeedLabel(multiplier) {
   const hours = multiplier / 60;
   return `${multiplier}× | 1 min = ${hours}h`;
@@ -194,6 +205,11 @@ class App {
     this.togglePlates = document.getElementById('toggle-plates');
     this.toggleStars = document.getElementById('toggle-stars');
     this.toggleMilkyWay = document.getElementById('toggle-milky-way');
+    this.toggleMoon = document.getElementById('toggle-moon');
+    this.btnLocateMoon = document.getElementById('btn-locate-moon');
+    this.toggleISS = document.getElementById('toggle-iss');
+    this.btnLocateISS = document.getElementById('btn-locate-iss');
+    this.btnFollowISS = document.getElementById('btn-follow-iss');
     this.btnTriggerLatest = document.getElementById('btn-trigger-latest');
     this.btnResetZoom = document.getElementById('btn-reset-zoom');
     this.mapModeToggle = document.getElementById('map-mode-toggle');
@@ -461,6 +477,41 @@ class App {
       this.map.setShowMilkyWay(e.target.checked);
     });
 
+    this.toggleMoon?.addEventListener('change', (e) => {
+      this.map.setShowMoon(e.target.checked);
+    });
+
+    this.btnLocateMoon?.addEventListener('click', () => {
+      if (this.toggleMoon && !this.toggleMoon.checked) {
+        this.toggleMoon.checked = true;
+      }
+      this.map.locateMoon();
+    });
+
+    this.toggleISS?.addEventListener('change', (e) => {
+      this.map.setShowISS(e.target.checked);
+    });
+
+    this.btnLocateISS?.addEventListener('click', () => {
+      if (this.toggleISS && !this.toggleISS.checked) {
+        this.toggleISS.checked = true;
+      }
+      this.map.locateISS();
+    });
+
+    this.btnFollowISS?.addEventListener('click', () => {
+      if (this.toggleISS && !this.toggleISS.checked) {
+        this.toggleISS.checked = true;
+      }
+      this.map.setFollowISS(!this.map.followISS);
+    });
+
+    this.map.onFollowISSChange = (following) => {
+      if (this.btnFollowISS) {
+        this.btnFollowISS.setAttribute('aria-pressed', following ? 'true' : 'false');
+      }
+    };
+
     this.btnTriggerLatest.addEventListener('click', async () => {
       if (!this.audio.ctx || !this.audio.enabled) {
         await this.audio.init();
@@ -678,6 +729,9 @@ class App {
         if (event?.target && this.btnCinemaToggle?.contains(event.target)) {
           return;
         }
+        if (this.map?.isDragging || event?.type === 'wheel') {
+          return;
+        }
         if (performance.now() < this._cinemaGraceUntil) {
           return;
         }
@@ -783,7 +837,7 @@ class App {
   }
 
   async _syncPausedState() {
-    const shouldPause = this.isStreamPaused || this.isReadmeOpen || Boolean(this._offlineRender?.active);
+    const shouldPause = this.isReadmeOpen || Boolean(this._offlineRender?.active);
     if (shouldPause && !this.isPaused) {
       await this._enterPausedState();
     } else if (!shouldPause && this.isPaused) {
@@ -874,6 +928,7 @@ class App {
     setInterval(() => {
       if (
         !this.isPaused &&
+        !this.isStreamPaused &&
         !this.dateRange &&
         !this.localGeoJsonUrl &&
         this.feedKey !== 'local_db' &&
@@ -945,6 +1000,9 @@ class App {
           : this.dateRange?.startDate
             ? 'USGS Archive'
             : 'USGS Live';
+      if (this.isStreamPaused) {
+        this._syncStreamToggleUI();
+      }
 
       // Trigger real-time incoming earthquakes
       if (!isInitial && newlyArrived.length > 0) {
@@ -958,6 +1016,9 @@ class App {
     } catch (err) {
       console.error(err);
       this.statFeedStatus.textContent = 'Feed Error';
+      if (this.isStreamPaused) {
+        this._syncStreamToggleUI();
+      }
     }
   }
 
@@ -1014,8 +1075,9 @@ class App {
     card.className = 'event-card';
     card.dataset.id = q.id;
     card.style.setProperty('--depth-rgb', depthColorRGB(depth).join(', '));
+    const { weight: magWeight, sizePx: magSize } = magBadgeMetrics(q.mag);
     card.innerHTML = `
-      <div class="mag-badge ${depthClass(depth)}">${q.mag.toFixed(1)}</div>
+      <div class="mag-badge ${depthClass(depth)}" style="--mag-weight: ${magWeight}; --mag-size: ${magSize}px">${q.mag.toFixed(1)}</div>
       <div class="event-info">
         <div class="event-place" title="${q.place}">${q.place}</div>
         <div class="event-meta" title="${new Date(q.time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'long' })}"><span>${depth.toFixed(1)} km</span><span class="event-time">${formatLocalTime(q.time)}</span></div>
@@ -1108,10 +1170,10 @@ class App {
   }
 
   _magToAutoZoom(mag) {
-    // Zoom in on low magnitudes (~2.75x at M1.0) and zoom out on high magnitudes (~0.78x at M7.5+)
+    // Zoom in on low magnitudes (~2.75x at M1.0) and zoom out on high magnitudes (~0.50x at M7.5+)
     const m = Number.isFinite(mag) ? mag : 4.5;
     const t = Math.max(0, Math.min(1, (m - 1.0) / 6.5));
-    const minZoom = 0.78;
+    const minZoom = 0.5;
     const maxZoom = 2.75;
     return maxZoom * Math.pow(minZoom / maxZoom, t);
   }
@@ -1263,16 +1325,27 @@ class App {
     }
   }
 
-  _handleHover(quake, cx, cy) {
-    if (!quake) {
+  _handleHover(item, cx, cy) {
+    if (!item) {
       this.tooltip.classList.add('hidden');
       return;
     }
-    this.tooltip.innerHTML = `
-      <strong>M ${quake.mag.toFixed(1)}</strong> — ${quake.place}<br/>
-      <span class="mono muted">Depth: ${quake.depth.toFixed(1)} km · ${formatLocalTime(quake.time)}</span>
-    `;
-    this.tooltip.style.left = `${Math.min(window.innerWidth - 260, cx + 14)}px`;
+    if (item.type === 'iss') {
+      const latStr = `${Math.abs(item.lat).toFixed(2)}°${item.lat >= 0 ? 'N' : 'S'}`;
+      const lonStr = `${Math.abs(item.lon).toFixed(2)}°${item.lon >= 0 ? 'E' : 'W'}`;
+      const badgeCls = item.sunlit ? 'iss-badge--sunlit' : 'iss-badge--eclipse';
+      const badgeTxt = item.sunlit ? 'SUNLIT' : 'ECLIPSE';
+      this.tooltip.innerHTML = `
+        <strong>ISS (ZARYA)</strong><span class="iss-badge ${badgeCls}">${badgeTxt}</span><br/>
+        <span class="mono muted">${latStr}, ${lonStr} · Alt ${item.altKm.toFixed(0)} km · ${Math.round(item.speedKmh).toLocaleString()} km/h</span>
+      `;
+    } else {
+      this.tooltip.innerHTML = `
+        <strong>M ${item.mag.toFixed(1)}</strong> — ${item.place}<br/>
+        <span class="mono muted">Depth: ${item.depth.toFixed(1)} km · ${formatLocalTime(item.time)}</span>
+      `;
+    }
+    this.tooltip.style.left = `${Math.min(window.innerWidth - 280, cx + 14)}px`;
     this.tooltip.style.top = `${Math.min(window.innerHeight - 90, cy + 14)}px`;
     this.tooltip.classList.remove('hidden');
   }
@@ -1717,7 +1790,7 @@ class App {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cssW, cssH);
 
-    const { sunScreenX, worldW, sunLon } = this.map.getSolarDialMetrics();
+    const { sunScreenX, worldW, sunLon, moonLon, moonIllum, moonWaxing, issLon } = this.map.getSolarDialMetrics();
     if (!Number.isFinite(worldW) || worldW <= 0) {
       ctx.restore();
       return;
@@ -1800,6 +1873,93 @@ class App {
           ctx.moveTo(x, axisY - 4);
           ctx.lineTo(x, axisY + 2);
           ctx.stroke();
+        }
+      }
+
+      // Moon alignment marker & phase glyph at sublunar longitude
+      if (this.map.showMoon && Number.isFinite(moonLon)) {
+        let dMoonLon = moonLon - sunLon;
+        while (dMoonLon > 180) dMoonLon -= 360;
+        while (dMoonLon < -180) dMoonLon += 360;
+        const mx = tileSunX + (dMoonLon / 360) * worldW;
+        if (mx >= -16 && mx <= cssW + 16) {
+          ctx.strokeStyle = 'rgba(191, 212, 245, 0.72)';
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.moveTo(mx, axisY - 6);
+          ctx.lineTo(mx, axisY + 2);
+          ctx.stroke();
+
+          const mr = 3.5;
+          const my = axisY - 10.5;
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(mx, my, mr, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(203, 213, 225, 0.55)';
+          ctx.lineWidth = 0.75;
+          ctx.stroke();
+
+          if (moonIllum > 0.02) {
+            ctx.beginPath();
+            ctx.arc(mx, my, mr, 0, Math.PI * 2);
+            ctx.clip();
+            const kTerm = Math.cos(moonIllum * Math.PI);
+            ctx.fillStyle = 'rgba(226, 236, 252, 0.92)';
+            ctx.beginPath();
+            if (moonWaxing) {
+              ctx.arc(mx, my, mr, -Math.PI / 2, Math.PI / 2, false);
+              ctx.ellipse(mx, my, Math.abs(kTerm) * mr, mr, 0, Math.PI / 2, -Math.PI / 2, kTerm < 0);
+            } else {
+              ctx.arc(mx, my, mr, Math.PI / 2, -Math.PI / 2, false);
+              ctx.ellipse(mx, my, Math.abs(kTerm) * mr, mr, 0, -Math.PI / 2, Math.PI / 2, kTerm < 0);
+            }
+            ctx.closePath();
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+      }
+
+      // ISS alignment marker & orbital glyph at sub-satellite longitude
+      if (this.map.showISS && Number.isFinite(issLon)) {
+        let dIssLon = issLon - sunLon;
+        while (dIssLon > 180) dIssLon -= 360;
+        while (dIssLon < -180) dIssLon += 360;
+        const ix = tileSunX + (dIssLon / 360) * worldW;
+        if (ix >= -16 && ix <= cssW + 16) {
+          ctx.strokeStyle = 'rgba(103, 232, 249, 0.72)';
+          ctx.lineWidth = 1.0;
+          ctx.beginPath();
+          ctx.moveTo(ix, axisY - 5.5);
+          ctx.lineTo(ix, axisY + 2);
+          ctx.stroke();
+
+          const iy = axisY - 10;
+          ctx.save();
+          ctx.strokeStyle = 'rgba(103, 232, 249, 0.92)';
+          ctx.fillStyle = 'rgba(14, 116, 144, 0.65)';
+          ctx.lineWidth = 1.0;
+          // Solar wing ticks
+          ctx.beginPath();
+          ctx.moveTo(ix - 5, iy);
+          ctx.lineTo(ix + 5, iy);
+          ctx.moveTo(ix - 4.5, iy - 2);
+          ctx.lineTo(ix - 4.5, iy + 2);
+          ctx.moveTo(ix + 4.5, iy - 2);
+          ctx.lineTo(ix + 4.5, iy + 2);
+          ctx.stroke();
+          // Central diamond
+          ctx.beginPath();
+          ctx.moveTo(ix, iy - 2.6);
+          ctx.lineTo(ix + 2.6, iy);
+          ctx.lineTo(ix, iy + 2.6);
+          ctx.lineTo(ix - 2.6, iy);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
         }
       }
     }
@@ -2937,6 +3097,11 @@ class App {
         }
 
         preRecordCleanUI = this.cleanUI;
+        if (this.isStreamPaused) {
+          this.isStreamPaused = false;
+          this._syncStreamToggleUI();
+          await this._syncPausedState();
+        }
         await this.applyRecorderSettings(settings);
 
         lastRecording = null;
@@ -2995,7 +3160,9 @@ class App {
     const dt = Math.min(100, now - this.lastFrameTime);
     this.lastFrameTime = now;
 
-    this._stepStream(dt);
+    if (!this.isStreamPaused) {
+      this._stepStream(dt);
+    }
     this.map.setAudioTimeMs(this.audio.getAudioTimeMs());
     this.map.render(now);
     this._updateEventCardWaves(now);

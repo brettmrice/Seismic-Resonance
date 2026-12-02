@@ -583,16 +583,19 @@ export class SeismicRecorder {
     const cardGap = 6 * s;
     const cardPadX = 10 * s;
     const cardPadY = 8 * s;
-    const badgeW = 42 * s;
-    const badgeH = 30 * s;
     const innerGap = 10 * s;
-    const textMaxW = panelW - cardPadX * 2 - badgeW - innerGap;
+    const badgeSlotW = 64 * s;
+    const textMaxW = panelW - cardPadX * 2 - badgeSlotW - innerGap;
 
     for (const card of hudList.children) {
       const opacity = parseFloat(card.style.getPropertyValue('--hud-opacity') || '1');
       if (!Number.isFinite(opacity) || opacity <= 0.01) continue;
 
       const badgeEl = card.querySelector('.mag-badge');
+      const magWeight = badgeEl?.style.getPropertyValue('--mag-weight').trim() || '700';
+      const magSize = parseFloat(badgeEl?.style.getPropertyValue('--mag-size')) || 12;
+      const badgeW = magSize * 3.5 * s;
+      const badgeH = magSize * 2.5 * s;
       const placeEl = card.querySelector('.event-place');
       const timeEl = card.querySelector('.event-time');
       const metaSpans = card.querySelectorAll('.event-meta > span');
@@ -650,21 +653,21 @@ export class SeismicRecorder {
       }
 
       // Mag badge
-      const bx = panelX + cardPadX;
+      const bx = panelX + cardPadX + (badgeSlotW - badgeW) / 2;
       const by = curY + (cardH - badgeH) / 2;
       ctx.fillStyle = badgeColor;
       ctx.beginPath();
-      ctx.roundRect(bx, by, badgeW, badgeH, 6 * s);
+      ctx.roundRect(bx, by, badgeW, badgeH, magSize * 0.5 * s);
       ctx.fill();
 
-      ctx.font = `700 ${12 * s}px "JetBrains Mono", monospace`;
+      ctx.font = `${magWeight} ${magSize * s}px "JetBrains Mono", monospace`;
       ctx.fillStyle = '#06090e';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(magText, bx + badgeW / 2, by + badgeH / 2);
 
       // Place + meta
-      const tx = bx + badgeW + innerGap;
+      const tx = panelX + cardPadX + badgeSlotW + innerGap;
       let ty = curY + cardPadY;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';

@@ -6,6 +6,7 @@
 
 import * as THREE from '../vendor/three.module.min.js';
 import { triangulateGeoPolygon } from './triangulate.js';
+import { fetchLatestISSTLE, getFallbackISSTLE, propagateISS, sampleISSTrail } from './iss.js';
 
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
@@ -83,6 +84,57 @@ export function getGMSTDeg(date = new Date()) {
   const d = (date.getTime() - j2000Ms) / 86400000;
   const gmst = 280.46061837 + 360.98564736629 * d;
   return ((gmst % 360) + 360) % 360;
+}
+
+/**
+ * Computes true sublunar longitude, latitude (declination), and phase info from UTC time
+ * using principal J2000 lunar orbital elements (Meeus low-precision geocentric ephemeris).
+ */
+export function getSublunarPoint(date = new Date()) {
+  const j2000Ms = Date.UTC(2000, 0, 1, 12, 0, 0);
+  const d = (date.getTime() - j2000Ms) / 86400000;
+
+  const L0 = 218.3164477 + 13.17639648 * d;
+  const M = (134.9633964 + 13.06499295 * d) * DEG2RAD;
+  const Ms = (357.5291092 + 0.98560028 * d) * DEG2RAD;
+  const D = (297.8501921 + 12.19074912 * d) * DEG2RAD;
+  const F = (93.2720950 + 13.22935024 * d) * DEG2RAD;
+
+  const lambda = (
+    L0 +
+    6.289 * Math.sin(M) +
+    1.274 * Math.sin(2 * D - M) +
+    0.658 * Math.sin(2 * D) +
+    0.214 * Math.sin(2 * M) -
+    0.186 * Math.sin(Ms) -
+    0.114 * Math.sin(2 * F)
+  ) * DEG2RAD;
+
+  const beta = (
+    5.128 * Math.sin(F) +
+    0.281 * Math.sin(M + F) +
+    0.278 * Math.sin(M - F) +
+    0.173 * Math.sin(2 * D - F)
+  ) * DEG2RAD;
+
+  const eps = (23.439 - 0.00000036 * d) * DEG2RAD;
+
+  const sinDec = Math.sin(beta) * Math.cos(eps) + Math.cos(beta) * Math.sin(eps) * Math.sin(lambda);
+  const lat = Math.asin(Math.max(-1, Math.min(1, sinDec))) / DEG2RAD;
+  const raDeg = Math.atan2(
+    Math.sin(lambda) * Math.cos(eps) - Math.tan(beta) * Math.sin(eps),
+    Math.cos(lambda)
+  ) / DEG2RAD;
+
+  const gmstDeg = getGMSTDeg(date);
+  const lon = normalizeLon(raDeg - gmstDeg);
+
+  // Lunar phase angle in [0, 360): 0 = New, 90 = First Quarter, 180 = Full, 270 = Last Quarter
+  const elongDeg = (((D / DEG2RAD) % 360) + 360) % 360;
+  const illum = 0.5 * (1 - Math.cos(elongDeg * DEG2RAD));
+  const waxing = elongDeg < 180;
+
+  return { lon, lat, illum, waxing, elongDeg };
 }
 
 function normalizeLon(lon) {
@@ -243,6 +295,16 @@ export class SeismicMap {
     this.showPlates = true;
     this.showStars = true;
     this.showMilkyWay = true;
+    this.showMoon = true;
+    this.showISS = true;
+    this.followISS = false;
+    this.onFollowISSChange = null;
+    this._issTLE = getFallbackISSTLE();
+    this._issState = null;
+    this.hoveredISS = null;
+    fetchLatestISSTLE().then((tle) => {
+      if (tle) this._issTLE = tle;
+    });
 
     this.quakes = [];
     this.activeWaves = [];
@@ -352,6 +414,9 @@ export class SeismicMap {
     this._sharedUniforms = {
       uMorph: { value: this.morphT },
       uSunDir: { value: new THREE.Vector3(0, 0, 1) },
+      uMoonDir: { value: new THREE.Vector3(0, 0, -1) },
+      uMoonIllum: { value: 0.5 },
+      uShowMoon: { value: 1.0 },
       uCamPos: { value: new THREE.Vector3(0, 0, 5) },
       uRot: { value: new THREE.Vector2(0, 0) },
       uPan2D: { value: new THREE.Vector2(0, 0) },
@@ -380,6 +445,8 @@ export class SeismicMap {
     this._buildOceanLayer();
     this._buildGraticuleLayer();
     this._buildSunLight();
+    this._buildMoon();
+    this._buildISS();
     this._buildQuakeDiscLayer();
     this._buildWavePool();
   }
@@ -712,6 +779,9 @@ export class SeismicMap {
         uniforms: {
           uMorph: this._sharedUniforms.uMorph,
           uSunDir: this._sharedUniforms.uSunDir,
+          uMoonDir: this._sharedUniforms.uMoonDir,
+          uMoonIllum: this._sharedUniforms.uMoonIllum,
+          uShowMoon: this._sharedUniforms.uShowMoon,
           uCamPos: this._sharedUniforms.uCamPos,
           uRot: this._sharedUniforms.uRot,
           uPan2D: this._sharedUniforms.uPan2D,
@@ -738,6 +808,9 @@ export class SeismicMap {
         fragmentShader: /* glsl */ `
           uniform float uMorph;
           uniform vec3 uSunDir;
+          uniform vec3 uMoonDir;
+          uniform float uMoonIllum;
+          uniform float uShowMoon;
           uniform vec3 uCamPos;
           uniform float uTileAlpha;
           varying vec3 vSphereNormal;
@@ -772,6 +845,19 @@ export class SeismicMap {
             float specBroad = pow(max(dot(n, halfVec), 0.0), 28.0) * smoothstep(-0.05, 0.25, sunDot);
             float specTight = pow(max(dot(n, halfVec), 0.0), 160.0) * smoothstep(0.0, 0.2, sunDot);
             col += vec3(1.0, 0.88, 0.65) * (specBroad * 0.18 + specTight * 0.45);
+
+            // Subtle nocturnal moonlight diffuse + ocean glint
+            vec3 moonDirN = normalize(uMoonDir);
+            float moonDot = dot(n, moonDirN);
+            float moonNight = (1.0 - dayFactor) * uShowMoon * (0.12 + 0.88 * uMoonIllum);
+            float moonDiff = clamp((moonDot + 0.05) / 1.05, 0.0, 1.0);
+            col += vec3(0.06, 0.09, 0.14) * moonDiff * moonNight * 0.42;
+
+            vec3 mSumVec = moonDirN + viewDir;
+            vec3 mHalf3D = length(mSumVec) > 0.0001 ? normalize(mSumVec) : n;
+            vec3 mHalf = normalize(mix(moonDirN, mHalf3D, uMorph));
+            float mSpec = pow(max(dot(n, mHalf), 0.0), 48.0) * smoothstep(-0.02, 0.25, moonDot);
+            col += vec3(0.72, 0.80, 0.94) * mSpec * moonNight * 0.14;
 
             // 3D horizon rim (brighter on sunlit limb)
             float rim = pow(1.0 - ndotv, 3.2) * uMorph;
@@ -897,6 +983,317 @@ export class SeismicMap {
     this._sunCorona = new THREE.Sprite(coronaMat);
     this._sunCorona.renderOrder = 3;
     this._sunLight.add(this._sunCorona);
+  }
+
+  _buildMoon() {
+    this._moonGroup = new THREE.Group();
+    this.scene.add(this._moonGroup);
+
+    const orbGeom = new THREE.SphereGeometry(0.34, 48, 36);
+    this._moonMat = new THREE.ShaderMaterial({
+      depthWrite: true,
+      depthTest: true,
+      uniforms: {
+        uSunDir: this._sharedUniforms.uSunDir,
+        uMoonDir: this._sharedUniforms.uMoonDir,
+        uCamPos: this._sharedUniforms.uCamPos,
+      },
+      vertexShader: /* glsl */ `
+        varying vec3 vWorldNormal;
+        varying vec3 vWorldPos;
+        varying vec3 vLocalDir;
+        void main() {
+          vLocalDir = normalize(position);
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uSunDir;
+        uniform vec3 uMoonDir;
+        uniform vec3 uCamPos;
+        varying vec3 vWorldNormal;
+        varying vec3 vWorldPos;
+        varying vec3 vLocalDir;
+        ${GLSL_DITHER_FN}
+
+        float hash31(vec3 p) {
+          p = fract(p * vec3(443.897, 441.423, 437.195));
+          p += dot(p, p.yzx + 19.19);
+          return fract((p.x + p.y) * p.z);
+        }
+
+        float noise3(vec3 p) {
+          vec3 i = floor(p);
+          vec3 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          float n000 = hash31(i + vec3(0.0, 0.0, 0.0));
+          float n100 = hash31(i + vec3(1.0, 0.0, 0.0));
+          float n010 = hash31(i + vec3(0.0, 1.0, 0.0));
+          float n110 = hash31(i + vec3(1.0, 1.0, 0.0));
+          float n001 = hash31(i + vec3(0.0, 0.0, 1.0));
+          float n101 = hash31(i + vec3(1.0, 0.0, 1.0));
+          float n011 = hash31(i + vec3(0.0, 1.0, 1.0));
+          float n111 = hash31(i + vec3(1.0, 1.0, 1.0));
+          float nx00 = mix(n000, n100, f.x);
+          float nx10 = mix(n010, n110, f.x);
+          float nx01 = mix(n001, n101, f.x);
+          float nx11 = mix(n011, n111, f.x);
+          float nxy0 = mix(nx00, nx10, f.y);
+          float nxy1 = mix(nx01, nx11, f.y);
+          return mix(nxy0, nxy1, f.z);
+        }
+
+        float fbm3(vec3 p) {
+          float v = 0.0;
+          float a = 0.5;
+          for (int i = 0; i < 4; i++) {
+            v += a * noise3(p);
+            p *= 2.07;
+            a *= 0.5;
+          }
+          return v;
+        }
+
+        void main() {
+          vec3 n = normalize(vWorldNormal);
+          vec3 ld = normalize(vLocalDir);
+          vec3 sunDirN = normalize(uSunDir);
+          vec3 moonDirN = normalize(uMoonDir);
+          vec3 viewDir = normalize(uCamPos - vWorldPos);
+
+          // Procedural lunar regolith: darker basaltic maria + brighter highlands
+          float macro = fbm3(ld * 2.6 + vec3(1.7, -0.8, 0.4));
+          float detail = fbm3(ld * 9.5 + vec3(-2.1, 3.4, 1.2));
+          float nearBias = smoothstep(-0.3, 0.65, ld.z);
+          float mariaMask = smoothstep(0.46, 0.66, macro + nearBias * 0.12);
+
+          vec3 highlandCol = vec3(0.78, 0.79, 0.81);
+          vec3 mariaCol = vec3(0.41, 0.43, 0.47);
+          vec3 albedo = mix(highlandCol, mariaCol, mariaMask);
+          albedo *= 0.86 + 0.24 * detail;
+
+          // Solar phase illumination with regolith opposition/Lommel-Seeliger character
+          float sunDot = dot(n, sunDirN);
+          float lit = smoothstep(-0.04, 0.06, sunDot);
+          float ndotv = clamp(dot(n, viewDir), 0.06, 1.0);
+          float sunShade = lit * (0.34 + 0.66 * pow(max(sunDot, 0.0), 0.65)) / (0.68 + 0.32 * ndotv);
+          sunShade = clamp(sunShade, 0.0, 1.15);
+
+          // Subtle cool Earthshine on the unlit lunar hemisphere
+          float earthLit = max(0.0, dot(n, -moonDirN));
+          float earthPhase = 0.5 + 0.5 * dot(moonDirN, sunDirN);
+          vec3 earthshine = vec3(0.24, 0.34, 0.50) * earthLit * (0.04 + 0.07 * earthPhase);
+
+          vec3 col = albedo * (vec3(1.0, 0.985, 0.955) * sunShade * 0.92 + earthshine);
+          col = dither8Bit(col, gl_FragCoord.xy);
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+
+    this._moonOrb = new THREE.Mesh(orbGeom, this._moonMat);
+    this._moonOrb.renderOrder = 3;
+    this._moonGroup.add(this._moonOrb);
+
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext('2d');
+    const grad = ctx.createRadialGradient(64, 64, 6, 64, 64, 64);
+    grad.addColorStop(0, 'rgba(225, 236, 255, 0.48)');
+    grad.addColorStop(0.28, 'rgba(180, 204, 242, 0.18)');
+    grad.addColorStop(0.62, 'rgba(130, 165, 220, 0.05)');
+    grad.addColorStop(1, 'rgba(100, 140, 200, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 128);
+
+    this._moonHaloTex = new THREE.CanvasTexture(c);
+    this._moonHaloMat = new THREE.SpriteMaterial({
+      map: this._moonHaloTex,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      depthTest: true,
+      opacity: 0.5,
+    });
+    this._moonHalo = new THREE.Sprite(this._moonHaloMat);
+    this._moonHalo.scale.set(2.3, 2.3, 1);
+    this._moonHalo.renderOrder = 3;
+    this._moonGroup.add(this._moonHalo);
+  }
+
+  _buildISS() {
+    this._issGroup = new THREE.Group();
+    this._issGroup.renderOrder = 12;
+    this.scene.add(this._issGroup);
+
+    this._issTrussMat = new THREE.MeshStandardMaterial({
+      color: 0xd8e2ef,
+      emissive: 0x2a3648,
+      emissiveIntensity: 0.45,
+      metalness: 0.65,
+      roughness: 0.35,
+    });
+    this._issModuleMat = new THREE.MeshStandardMaterial({
+      color: 0xeef4fb,
+      emissive: 0x3b4d63,
+      emissiveIntensity: 0.5,
+      metalness: 0.5,
+      roughness: 0.3,
+    });
+    this._issSolarMat = new THREE.MeshStandardMaterial({
+      color: 0x3f78b8,
+      emissive: 0xc27b2b,
+      emissiveIntensity: 0.32,
+      metalness: 0.75,
+      roughness: 0.22,
+    });
+    this._issRadiatorMat = new THREE.MeshStandardMaterial({
+      color: 0xf1f5f9,
+      emissive: 0x475569,
+      emissiveIntensity: 0.35,
+      metalness: 0.35,
+      roughness: 0.45,
+    });
+
+    // Main Integrated Truss along local X
+    const truss = new THREE.Mesh(new THREE.BoxGeometry(0.056, 0.0024, 0.0024), this._issTrussMat);
+    this._issGroup.add(truss);
+
+    // Pressurized core spine along local Z (velocity direction)
+    const spine = new THREE.Mesh(new THREE.CylinderGeometry(0.0028, 0.0028, 0.032, 10), this._issModuleMat);
+    spine.rotation.x = Math.PI / 2;
+    this._issGroup.add(spine);
+
+    // Columbus / Kibo cross-module
+    const crossMod = new THREE.Mesh(new THREE.CylinderGeometry(0.0023, 0.0023, 0.015, 8), this._issModuleMat);
+    crossMod.rotation.z = Math.PI / 2;
+    crossMod.position.set(0, 0, 0.004);
+    this._issGroup.add(crossMod);
+
+    // Central Harmony/Unity node
+    const node = new THREE.Mesh(new THREE.SphereGeometry(0.0033, 10, 10), this._issModuleMat);
+    this._issGroup.add(node);
+
+    // 8 Solar Array Wings (4 port, 4 starboard, fore & aft pairs)
+    const wingGeom = new THREE.BoxGeometry(0.0068, 0.0005, 0.021);
+    const wingXOffsets = [-0.024, -0.0155, 0.0155, 0.024];
+    const wingZOffsets = [-0.0125, 0.0125];
+    for (const wx of wingXOffsets) {
+      for (const wz of wingZOffsets) {
+        const wing = new THREE.Mesh(wingGeom, this._issSolarMat);
+        wing.position.set(wx, 0, wz);
+        this._issGroup.add(wing);
+      }
+    }
+
+    // 2 Thermal Radiator panels inboard
+    const radGeom = new THREE.BoxGeometry(0.0042, 0.0004, 0.012);
+    for (const rx of [-0.0075, 0.0075]) {
+      const rad = new THREE.Mesh(radGeom, this._issRadiatorMat);
+      rad.position.set(rx, 0.0006, -0.0085);
+      this._issGroup.add(rad);
+    }
+
+    // Soft cyan-white beacon sprite so ISS stays legible when zoomed out
+    const bc = document.createElement('canvas');
+    bc.width = 64;
+    bc.height = 64;
+    const bctx = bc.getContext('2d');
+    const bgrad = bctx.createRadialGradient(32, 32, 1, 32, 32, 32);
+    bgrad.addColorStop(0, 'rgba(224, 247, 255, 0.95)');
+    bgrad.addColorStop(0.22, 'rgba(103, 232, 249, 0.55)');
+    bgrad.addColorStop(0.55, 'rgba(56, 189, 248, 0.14)');
+    bgrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+    bctx.fillStyle = bgrad;
+    bctx.fillRect(0, 0, 64, 64);
+
+    this._issBeaconTex = new THREE.CanvasTexture(bc);
+    this._issBeaconMat = new THREE.SpriteMaterial({
+      map: this._issBeaconTex,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      depthTest: true,
+      opacity: 0.72,
+    });
+    this._issBeacon = new THREE.Sprite(this._issBeaconMat);
+    this._issBeacon.scale.set(0.095, 0.095, 1);
+    this._issBeacon.renderOrder = 13;
+    this._issGroup.add(this._issBeacon);
+
+    // 2D Projection ISS Marker (one per tile when morphed to 2D)
+    this._issMarkers2D = [];
+    const diamondPts = [
+      new THREE.Vector3(0, 0.026, 0),
+      new THREE.Vector3(0.026, 0, 0),
+      new THREE.Vector3(0, -0.026, 0),
+      new THREE.Vector3(-0.026, 0, 0),
+    ];
+    const diamondGeom = new THREE.BufferGeometry().setFromPoints(diamondPts);
+    const wingTickPts = [
+      new THREE.Vector3(-0.042, 0.012, 0),
+      new THREE.Vector3(-0.042, -0.012, 0),
+      new THREE.Vector3(-0.042, 0, 0),
+      new THREE.Vector3(-0.026, 0, 0),
+      new THREE.Vector3(0.026, 0, 0),
+      new THREE.Vector3(0.042, 0, 0),
+      new THREE.Vector3(0.042, 0.012, 0),
+      new THREE.Vector3(0.042, -0.012, 0),
+    ];
+    const wingTickGeom = new THREE.BufferGeometry().setFromPoints(wingTickPts);
+    this._iss2DLineMat = new THREE.LineBasicMaterial({
+      color: 0x67e8f9,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+      depthTest: false,
+    });
+    this._iss2DDotMat = new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      depthTest: false,
+    });
+    const dotGeom = new THREE.CircleGeometry(0.009, 12);
+
+    for (let t = 0; t < 3; t++) {
+      const mGrp = new THREE.Group();
+      mGrp.renderOrder = 14;
+      mGrp.add(new THREE.LineLoop(diamondGeom, this._iss2DLineMat));
+      mGrp.add(new THREE.LineSegments(wingTickGeom, this._iss2DLineMat));
+      mGrp.add(new THREE.Mesh(dotGeom, this._iss2DDotMat));
+      const halo = new THREE.Sprite(this._issBeaconMat);
+      halo.scale.set(0.11, 0.11, 1);
+      mGrp.add(halo);
+      this.scene.add(mGrp);
+      this._issMarkers2D.push(mGrp);
+    }
+
+    // Fading Orbital Trail (LineSegments to cleanly split antimeridian crossings in 2D)
+    this._issTrailMaxSegs = 300;
+    this._issTrailPos = new Float32Array(this._issTrailMaxSegs * 2 * 3);
+    this._issTrailCol = new Float32Array(this._issTrailMaxSegs * 2 * 3);
+    this._issTrailGeom = new THREE.BufferGeometry();
+    this._issTrailGeom.setAttribute('position', new THREE.BufferAttribute(this._issTrailPos, 3));
+    this._issTrailGeom.setAttribute('color', new THREE.BufferAttribute(this._issTrailCol, 3));
+    this._issTrailGeom.setDrawRange(0, 0);
+
+    this._issTrailMat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this._issTrailLine = new THREE.LineSegments(this._issTrailGeom, this._issTrailMat);
+    this._issTrailLine.renderOrder = 11;
+    this._issTrailLine.frustumCulled = false;
+    this.scene.add(this._issTrailLine);
   }
 
   _buildPlateLayer() {
@@ -1288,6 +1685,9 @@ export class SeismicMap {
         uniforms: {
           uMorph: this._sharedUniforms.uMorph,
           uSunDir: this._sharedUniforms.uSunDir,
+          uMoonDir: this._sharedUniforms.uMoonDir,
+          uMoonIllum: this._sharedUniforms.uMoonIllum,
+          uShowMoon: this._sharedUniforms.uShowMoon,
           uCamPos: this._sharedUniforms.uCamPos,
           uRot: this._sharedUniforms.uRot,
           uPan2D: this._sharedUniforms.uPan2D,
@@ -1314,6 +1714,9 @@ export class SeismicMap {
         `,
         fragmentShader: /* glsl */ `
           uniform vec3 uSunDir;
+          uniform vec3 uMoonDir;
+          uniform float uMoonIllum;
+          uniform float uShowMoon;
           uniform vec3 uCamPos;
           uniform float uTileAlpha;
           varying vec3 vNormal;
@@ -1331,6 +1734,11 @@ export class SeismicMap {
             vec3 frostHighlight = vec3(0.18, 0.46, 0.28);
             float sunDot = clamp(dot(n, normalize(uSunDir)), 0.0, 1.0);
             vec3 col = mix(glassBase, frostHighlight, fresnel * 0.42 + sunDot * 0.14);
+
+            // Subtle nocturnal lunar frost on night-side land
+            float moonDot = clamp(dot(n, normalize(uMoonDir)), 0.0, 1.0);
+            float nightMask = 1.0 - clamp(dot(n, normalize(uSunDir)) * 2.0 + 0.2, 0.0, 1.0);
+            col += vec3(0.05, 0.08, 0.12) * moonDot * nightMask * uShowMoon * uMoonIllum * 0.5;
 
             float alpha = clamp(0.52 + fresnel * 0.16, 0.48, 0.68) * uTileAlpha;
             col = dither8Bit(col, gl_FragCoord.xy);
@@ -1569,10 +1977,10 @@ export class SeismicMap {
       const [centerLon, centerLat] = this._unproject2D(this.cx, this.cy);
       this.rotLon = centerLon;
       this.rotLat = Math.max(-85, Math.min(85, centerLat));
-      this.zoom = Math.max(1, Math.min(10, this.zoom));
+      this.zoom = Math.max(0.2, Math.min(10, this.zoom));
       this.onZoomChange?.(this.zoom);
     } else if (nextMode === '2d' && prevMode === '3d') {
-      this.zoom = Math.max(1, Math.min(12, this.zoom));
+      this.zoom = Math.max(0.25, Math.min(12, this.zoom));
       this.onZoomChange?.(this.zoom);
       const worldW = this.bounds.w * this.zoom;
       if (worldW > 0) {
@@ -1643,6 +2051,76 @@ export class SeismicMap {
     }
   }
 
+  setShowMoon(flag) {
+    this.showMoon = !!flag;
+    this._sharedUniforms.uShowMoon.value = this.showMoon ? 1.0 : 0.0;
+    if (this._moonGroup) {
+      this._moonGroup.visible = this.showMoon && this.morphT > 0.02;
+    }
+  }
+
+  locateMoon(durationMs = 900) {
+    if (!this.showMoon) {
+      this.setShowMoon(true);
+    }
+    if (this.morphT < 0.5) {
+      this.setMode('3d', true);
+    }
+    const { lon: moonLon, lat: moonLat } = getSublunarPoint(new Date(this.solarTimeMs));
+    // Frame ~22° off the anti-sublunar point so the Moon sits cleanly beside Earth's limb
+    const targetLon = normalizeLon(moonLon + 180 - 22);
+    const targetLat = Math.max(-65, Math.min(65, -moonLat * 0.35));
+    this.setAutoCenterLon(targetLon, durationMs, targetLat);
+  }
+
+  setShowISS(flag) {
+    this.showISS = !!flag;
+    if (!this.showISS && this.followISS) {
+      this.setFollowISS(false);
+    }
+    if (!this.showISS) {
+      if (this._issGroup) this._issGroup.visible = false;
+      if (this._issTrailLine) this._issTrailLine.visible = false;
+      if (this._issMarkers2D) {
+        for (const m of this._issMarkers2D) m.visible = false;
+      }
+    }
+  }
+
+  locateISS(durationMs = 900) {
+    if (!this.showISS) {
+      this.setShowISS(true);
+    }
+    const state = this._issState || propagateISS(new Date(this.solarTimeMs), this._issTLE);
+    this.lastUserNavTime = -Infinity;
+    this._manualNavHold = false;
+    this.setAutoCenterLon(state.lon, durationMs, state.lat, this.zoom);
+  }
+
+  setFollowISS(flag) {
+    const next = !!flag;
+    if (next && !this.showISS) {
+      this.setShowISS(true);
+    }
+    if (this.followISS === next) return;
+    this.followISS = next;
+    if (next) {
+      this.lastUserNavTime = -Infinity;
+      this._manualNavHold = false;
+      this._autoTransitionActive = false;
+      this._autoFollowActive = true;
+      this._autoFollowTargetZoom = this.zoom || 1;
+      const state = this._issState || propagateISS(new Date(this.solarTimeMs), this._issTLE);
+      this._autoFollowTargetLon = state.lon;
+      this._autoFollowTargetLat = Math.max(-85, Math.min(85, state.lat));
+      this._autoFollowSmoothTime = 0.45;
+    } else {
+      this._autoFollowActive = false;
+      this._resetAutoCameraVelocities();
+    }
+    this.onFollowISSChange?.(this.followISS);
+  }
+
   setQuakes(quakes) {
     this.quakes = quakes;
   }
@@ -1704,14 +2182,14 @@ export class SeismicMap {
   }
 
   setAutoCenterTarget(lon, lat = 0, smoothTimeSec = 1.4, targetZoom = 1) {
-    if (!Number.isFinite(lon)) return;
+    if (!Number.isFinite(lon) || this.followISS) return;
     const targetLon = normalizeLon(lon);
     const targetLat = Number.isFinite(lat) ? Math.max(-85, Math.min(85, lat)) : 0;
     this.autoCenterLon = targetLon;
     this._autoFollowTargetLon = targetLon;
     this._autoFollowTargetLat = targetLat;
     this._autoFollowTargetZoom = this._autoZoomEnabled && Number.isFinite(targetZoom)
-      ? Math.max(0.5, Math.min(10, targetZoom))
+      ? Math.max(0.2, Math.min(10, targetZoom))
       : 1;
     this._autoFollowSmoothTime = Math.max(0.15, smoothTimeSec);
     this._autoFollowActive = true;
@@ -1725,6 +2203,7 @@ export class SeismicMap {
 
   setAutoCenterLon(lon, durationMs = 600, lat = null, targetZoom = 1) {
     if (!Number.isFinite(lon)) return;
+    if (this.followISS) this.setFollowISS(false);
     this.autoCenterLon = lon;
     this._autoFollowActive = false;
     this._resetAutoCameraVelocities();
@@ -1735,7 +2214,7 @@ export class SeismicMap {
       this._transDuration = Math.max(80, durationMs);
       this._transStartZoom = this.zoom;
       this._transTargetZoom = this._autoZoomEnabled && Number.isFinite(targetZoom)
-        ? Math.max(0.5, Math.min(10, targetZoom))
+        ? Math.max(0.2, Math.min(10, targetZoom))
         : 1;
 
       if (this.mapMode === '3d') {
@@ -1988,6 +2467,62 @@ export class SeismicMap {
     return this.getSolarSpatialPan(lon, lat).x * 0.85;
   }
 
+  _applyZoom(factor, anchorX = this.cx, anchorY = this.cy) {
+    this.lastUserNavTime = performance.now();
+    this._autoTransitionActive = false;
+
+    if (this.mapMode === '2d') {
+      const newZoom = Math.max(0.25, Math.min(12, this.zoom * factor));
+      if (newZoom === this.zoom) return;
+
+      const scaleRatio = newZoom / this.zoom;
+      this.panX = anchorX - this.cx - (anchorX - this.cx - this.panX) * scaleRatio;
+      this.panY = anchorY - this.cy - (anchorY - this.cy - this.panY) * scaleRatio;
+      this.zoom = newZoom;
+      if (this.followISS) {
+        this._autoFollowTargetZoom = this.zoom;
+      } else {
+        this._manualNavHold = true;
+        this._autoFollowActive = false;
+      }
+      this._clampPan();
+      this.onZoomChange?.(this.zoom);
+    } else {
+      const newZoom = Math.max(0.2, Math.min(10, this.zoom * factor));
+      if (newZoom === this.zoom) return;
+
+      this.zoom = newZoom;
+      if (this.followISS) {
+        this._autoFollowTargetZoom = this.zoom;
+      } else {
+        this._manualNavHold = true;
+        this._autoFollowActive = false;
+      }
+      this.onZoomChange?.(this.zoom);
+    }
+  }
+
+  _applyDragDelta(dx, dy, isTilt = false) {
+    if (this.mapMode === '2d') {
+      if (isTilt) {
+        // 2.5D tilt & yaw inspection of the three parallel planes
+        this.tilt2D = Math.max(0, Math.min(1.08, this.tilt2D - dy * 0.0055));
+        this.yaw2D = Math.max(-0.65, Math.min(0.65, this.yaw2D + dx * 0.0045));
+      } else {
+        this.panX += dx;
+        this.panY += dy;
+        this._clampPan();
+      }
+    } else {
+      const r = Math.max(80, this.radius);
+      const degPerPx = (180 / Math.PI) / r;
+      const cosLatFactor = Math.max(0.35, Math.cos(this.rotLat * DEG2RAD));
+      this.rotLon -= (dx * degPerPx) / cosLatFactor;
+      this.rotLat += dy * degPerPx;
+      this._clampRotation();
+    }
+  }
+
   _bindEvents() {
     window.addEventListener('resize', () => this.resize());
 
@@ -1995,35 +2530,12 @@ export class SeismicMap {
 
     this.canvas.addEventListener('wheel', (e) => {
       e.preventDefault();
-      this.lastUserNavTime = performance.now();
-      this._autoTransitionActive = false;
-
-      if (this.mapMode === '2d') {
-        const rect = this.canvas.getBoundingClientRect();
-        const mx = e.clientX - rect.left;
-        const my = e.clientY - rect.top;
-        const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
-        const newZoom = Math.max(1, Math.min(12, this.zoom * factor));
-        if (newZoom === this.zoom) return;
-
-        const scaleRatio = newZoom / this.zoom;
-        this.panX = mx - this.cx - (mx - this.cx - this.panX) * scaleRatio;
-        this.panY = my - this.cy - (my - this.cy - this.panY) * scaleRatio;
-        this.zoom = newZoom;
-        this._manualNavHold = true;
-        this._autoFollowActive = false;
-        this._clampPan();
-        this.onZoomChange?.(this.zoom);
-      } else {
-        const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-        const newZoom = Math.max(0.45, Math.min(10, this.zoom * factor));
-        if (newZoom === this.zoom) return;
-
-        this.zoom = newZoom;
-        this._manualNavHold = true;
-        this._autoFollowActive = false;
-        this.onZoomChange?.(this.zoom);
-      }
+      const rect = this.canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const base = this.mapMode === '2d' ? 1.18 : 1.15;
+      const factor = e.deltaY < 0 ? base : 1 / base;
+      this._applyZoom(factor, mx, my);
     }, { passive: false });
 
     this.canvas.addEventListener('mousedown', (e) => {
@@ -2045,26 +2557,10 @@ export class SeismicMap {
         this._manualNavHold = true;
         this._autoTransitionActive = false;
         this._autoFollowActive = false;
+        if (this.followISS) this.setFollowISS(false);
       }
 
-      if (this.mapMode === '2d') {
-        if (this.dragButton === 2 || e.ctrlKey) {
-          // 2.5D tilt & yaw inspection of the three parallel planes
-          this.tilt2D = Math.max(0, Math.min(1.08, this.tilt2D - dy * 0.0055));
-          this.yaw2D = Math.max(-0.65, Math.min(0.65, this.yaw2D + dx * 0.0045));
-        } else {
-          this.panX += dx;
-          this.panY += dy;
-          this._clampPan();
-        }
-      } else {
-        const r = Math.max(80, this.radius);
-        const degPerPx = (180 / Math.PI) / r;
-        const cosLatFactor = Math.max(0.35, Math.cos(this.rotLat * DEG2RAD));
-        this.rotLon -= (dx * degPerPx) / cosLatFactor;
-        this.rotLat += dy * degPerPx;
-        this._clampRotation();
-      }
+      this._applyDragDelta(dx, dy, this.dragButton === 2 || e.ctrlKey);
 
       this.lastMouseX = e.clientX;
       this.lastMouseY = e.clientY;
@@ -2078,6 +2574,69 @@ export class SeismicMap {
         this.canvas.style.cursor = this.hoveredQuake ? 'pointer' : 'grab';
       }
     });
+
+    let touchPinchDist = null;
+    this.canvas.addEventListener('touchstart', (e) => {
+      if (e.touches.length === 1) {
+        this.isDragging = true;
+        this.dragButton = 0;
+        this.dragMoved = false;
+        this.lastMouseX = e.touches[0].clientX;
+        this.lastMouseY = e.touches[0].clientY;
+        touchPinchDist = null;
+      } else if (e.touches.length === 2) {
+        this.isDragging = true;
+        this.dragMoved = true;
+        touchPinchDist = Math.hypot(
+          e.touches[1].clientX - e.touches[0].clientX,
+          e.touches[1].clientY - e.touches[0].clientY
+        );
+      }
+    }, { passive: true });
+
+    this.canvas.addEventListener('touchmove', (e) => {
+      if (e.touches.length === 1 && this.isDragging && touchPinchDist === null) {
+        e.preventDefault();
+        const dx = e.touches[0].clientX - this.lastMouseX;
+        const dy = e.touches[0].clientY - this.lastMouseY;
+        if (Math.hypot(dx, dy) > 3) {
+          this.dragMoved = true;
+          this.lastUserNavTime = performance.now();
+          this._manualNavHold = true;
+          this._autoTransitionActive = false;
+          this._autoFollowActive = false;
+          if (this.followISS) this.setFollowISS(false);
+        }
+        this._applyDragDelta(dx, dy, false);
+        this.lastMouseX = e.touches[0].clientX;
+        this.lastMouseY = e.touches[0].clientY;
+      } else if (e.touches.length === 2) {
+        e.preventDefault();
+        const dist = Math.hypot(
+          e.touches[1].clientX - e.touches[0].clientX,
+          e.touches[1].clientY - e.touches[0].clientY
+        );
+        if (touchPinchDist && dist > 0) {
+          const rect = this.canvas.getBoundingClientRect();
+          const mx = (e.touches[0].clientX + e.touches[1].clientX) * 0.5 - rect.left;
+          const my = (e.touches[0].clientY + e.touches[1].clientY) * 0.5 - rect.top;
+          this._applyZoom(dist / touchPinchDist, mx, my);
+        }
+        touchPinchDist = dist;
+      }
+    }, { passive: false });
+
+    const endTouch = (e) => {
+      if (e.touches.length < 2) touchPinchDist = null;
+      if (e.touches.length === 0) {
+        this.isDragging = false;
+      } else if (e.touches.length === 1) {
+        this.lastMouseX = e.touches[0].clientX;
+        this.lastMouseY = e.touches[0].clientY;
+      }
+    };
+    this.canvas.addEventListener('touchend', endTouch, { passive: true });
+    this.canvas.addEventListener('touchcancel', endTouch, { passive: true });
 
     this.canvas.addEventListener('mousemove', (e) => {
       if (this.isDragging) return;
@@ -2113,12 +2672,45 @@ export class SeismicMap {
       }
 
       this.hoveredQuake = closest;
-      this.canvas.style.cursor = closest ? 'pointer' : 'grab';
-      this.onHover?.(closest, e.clientX, e.clientY);
+      let hoveredItem = closest;
+      this.hoveredISS = null;
+
+      if (this.showISS && this._issState) {
+        const rISS = R_LAND + 0.085;
+        for (let t = 0; t < tiles.length; t++) {
+          morphPointCPU(
+            this._issState.lon,
+            this._issState.lat,
+            rISS,
+            m,
+            tiles[t],
+            this.rotLon,
+            this.rotLat,
+            pan2DX,
+            pan2DY,
+            this._tmpVec
+          );
+          if (m >= 0.5 && this._tmpVec.dot(camDir) < -0.05) continue;
+          this._tmpVec.project(this.camera);
+          if (this._tmpVec.z > 1) continue;
+          const sx = (this._tmpVec.x * 0.5 + 0.5) * this.width;
+          const sy = (-this._tmpVec.y * 0.5 + 0.5) * this.height;
+          const d = Math.hypot(mx - sx, my - sy);
+          if (d < Math.max(18, bestDist)) {
+            this.hoveredISS = this._issState;
+            hoveredItem = { type: 'iss', ...this._issState };
+            break;
+          }
+        }
+      }
+
+      this.canvas.style.cursor = hoveredItem ? 'pointer' : 'grab';
+      this.onHover?.(hoveredItem, e.clientX, e.clientY);
     });
 
     this.canvas.addEventListener('mouseleave', () => {
       this.hoveredQuake = null;
+      this.hoveredISS = null;
       this.onHover?.(null, 0, 0);
     });
 
@@ -2131,6 +2723,10 @@ export class SeismicMap {
         const rect = this.canvas.getBoundingClientRect();
         const [lon, lat] = this.unproject(e.clientX - rect.left, e.clientY - rect.top);
         this.onShiftClickMap?.(lon, lat);
+        return;
+      }
+      if (this.hoveredISS) {
+        this.setFollowISS(!this.followISS);
         return;
       }
       if (this.hoveredQuake) {
@@ -2146,13 +2742,20 @@ export class SeismicMap {
   }
 
   getSolarDialMetrics() {
-    const { lon: sunLon } = getSubsolarPoint(new Date(this.solarTimeMs));
+    const solarDate = new Date(this.solarTimeMs);
+    const { lon: sunLon } = getSubsolarPoint(solarDate);
+    const { lon: moonLon, illum: moonIllum, waxing: moonWaxing } = getSublunarPoint(solarDate);
+    const issLon = this._issState ? this._issState.lon : null;
     if (this.morphT < 0.5) {
       const [sunScreenX] = this._project2D(sunLon, 0);
       return {
         sunScreenX,
         worldW: this.bounds.w * this.zoom,
         sunLon,
+        moonLon,
+        moonIllum,
+        moonWaxing,
+        issLon,
       };
     }
     const worldW = Math.max(this.width, Math.PI * 2 * this.radius);
@@ -2162,6 +2765,10 @@ export class SeismicMap {
       sunScreenX,
       worldW,
       sunLon,
+      moonLon,
+      moonIllum,
+      moonWaxing,
+      issLon,
     };
   }
 
@@ -2200,7 +2807,7 @@ export class SeismicMap {
         const [nextZoom, nextZoomVel] = smoothDamp(
           this.zoom, targetZoom, this._camVelZoom, this._autoFollowSmoothTime * 0.95, dt
         );
-        this.zoom = Math.max(0.5, Math.min(10, nextZoom));
+        this.zoom = Math.max(0.2, Math.min(10, nextZoom));
         this._camVelZoom = nextZoomVel;
         this._rescalePanForZoom(prevZoom);
         this.onZoomChange?.(this.zoom);
@@ -2261,7 +2868,7 @@ export class SeismicMap {
         const [nextZoom, nextZoomVel] = smoothDamp(
           this.zoom, 1, this._camVelZoom, 0.45, dt
         );
-        this.zoom = Math.abs(nextZoom - 1) <= 0.003 ? 1 : Math.max(0.5, Math.min(10, nextZoom));
+        this.zoom = Math.abs(nextZoom - 1) <= 0.003 ? 1 : Math.max(0.2, Math.min(10, nextZoom));
         this._camVelZoom = this.zoom === 1 ? 0 : nextZoomVel;
         this._rescalePanForZoom(prevZoom);
         this.onZoomChange?.(this.zoom);
@@ -2585,6 +3192,20 @@ export class SeismicMap {
       sya * sinP0 + sza * cosP0
     );
 
+    // Lunar direction rotated into camera/globe-view space
+    const { lon: moonLon, lat: moonLat, illum: moonIllum } = getSublunarPoint(solarDate);
+    const mPhi = moonLat * DEG2RAD;
+    const mDLam = (moonLon - this.rotLon) * DEG2RAD;
+    const mxa = Math.cos(mPhi) * Math.sin(mDLam);
+    const mya = Math.sin(mPhi);
+    const mza = Math.cos(mPhi) * Math.cos(mDLam);
+    this._sharedUniforms.uMoonDir.value.set(
+      mxa,
+      mya * cosP0 - mza * sinP0,
+      mya * sinP0 + mza * cosP0
+    );
+    this._sharedUniforms.uMoonIllum.value = moonIllum;
+
     this._updateCamera(m);
 
     if (this._milkyWayMesh) {
@@ -2609,9 +3230,154 @@ export class SeismicMap {
       this._sunCorona.scale.set(3.8 * sunScale, 3.8 * sunScale, 1);
     }
 
+    // Position tidally-locked Moon closer than the Sun, geosynced to true sublunar direction
+    if (this._moonGroup) {
+      const showMoon3D = this.showMoon && m > 0.02;
+      this._moonGroup.visible = showMoon3D;
+      if (showMoon3D) {
+        const moonDist = Math.max(14, this.camera.position.length() * 2.2);
+        const moonScale = moonDist / 14;
+        this._moonGroup.position.copy(this._sharedUniforms.uMoonDir.value).multiplyScalar(moonDist);
+        this._moonGroup.lookAt(0, 0, 0);
+        this._moonGroup.scale.setScalar(moonScale);
+        if (this._moonHaloMat) {
+          this._moonHaloMat.opacity = 0.22 + 0.58 * moonIllum;
+        }
+      }
+    }
+
     this._updateQuakeDiscs(m);
     this._updateWaves(now, m);
+    this._updateISS(solarDate, m);
 
     this.renderer.render(this.scene, this.camera);
+  }
+
+  _updateISS(solarDate, m) {
+    const state = propagateISS(solarDate, this._issTLE);
+    this._issState = state;
+
+    if (this.followISS && !this.isDragging && !this._morphActive) {
+      this._autoFollowActive = true;
+      this._autoFollowTargetLon = state.lon;
+      this._autoFollowTargetLat = Math.max(-85, Math.min(85, state.lat));
+      this._autoFollowTargetZoom = this.zoom || 1;
+    }
+
+    if (!this.showISS) {
+      if (this._issGroup) this._issGroup.visible = false;
+      if (this._issTrailLine) this._issTrailLine.visible = false;
+      if (this._issMarkers2D) {
+        for (const mk of this._issMarkers2D) mk.visible = false;
+      }
+      return;
+    }
+
+    const rISS = R_LAND + 0.085;
+    const [pan2DX, pan2DY] = this._getPan2D();
+
+    // 3D ISS Model
+    if (this._issGroup) {
+      const show3D = m > 0.15;
+      this._issGroup.visible = show3D;
+      if (show3D) {
+        morphPointCPU(state.lon, state.lat, rISS, m, 0, this.rotLon, this.rotLat, pan2DX, pan2DY, this._issGroup.position);
+
+        // Orient along velocity vector with nadir-pointing belly
+        const nextDate = new Date(solarDate.getTime() + 5000);
+        const nextState = propagateISS(nextDate, this._issTLE);
+        morphPointCPU(nextState.lon, nextState.lat, rISS, m, 0, this.rotLon, this.rotLat, pan2DX, pan2DY, this._tmpVec);
+        const radial = this._tmpNormal.copy(this._issGroup.position).normalize();
+        this._issGroup.up.copy(radial);
+        this._issGroup.lookAt(this._tmpVec);
+
+        const zoomScale = Math.max(0.55, Math.min(1.6, 1.15 / Math.sqrt(this.zoom || 1)));
+        this._issGroup.scale.setScalar(zoomScale * Math.min(1, (m - 0.15) / 0.35));
+
+        if (this._issSolarMat) {
+          this._issSolarMat.emissiveIntensity = state.sunlit ? 0.38 : 0.08;
+        }
+        if (this._issModuleMat) {
+          this._issModuleMat.emissiveIntensity = state.sunlit ? 0.52 : 0.14;
+        }
+        if (this._issBeaconMat) {
+          this._issBeaconMat.opacity = state.sunlit ? 0.78 : 0.36;
+        }
+      }
+    }
+
+    // 2D Projection ISS Markers
+    if (this._issMarkers2D) {
+      const show2D = m < 0.85;
+      const alpha2D = show2D ? Math.min(1, (0.85 - m) / 0.35) : 0;
+      if (this._iss2DLineMat) this._iss2DLineMat.opacity = 0.92 * alpha2D;
+      if (this._iss2DDotMat) this._iss2DDotMat.opacity = 0.95 * alpha2D;
+      const s2d = Math.max(0.4, Math.min(1.25, 1 / Math.sqrt(this.zoom || 1)));
+
+      for (let t = 0; t < this._issMarkers2D.length; t++) {
+        const mk = this._issMarkers2D[t];
+        mk.visible = show2D;
+        if (show2D) {
+          morphPointCPU(state.lon, state.lat, rISS, m, this._tileOffsets[t], this.rotLon, this.rotLat, pan2DX, pan2DY, mk.position);
+          mk.position.z += 0.01;
+          mk.scale.setScalar(s2d);
+        }
+      }
+    }
+
+    // Fading Orbital Trail
+    if (this._issTrailLine) {
+      this._issTrailLine.visible = true;
+      const trail = sampleISSTrail(solarDate, this._issTLE, 6.9, 0, 24);
+      const tiles = m < 0.85 ? this._tileOffsets : [0];
+      const posArr = this._issTrailPos;
+      const colArr = this._issTrailCol;
+      let segCount = 0;
+
+      for (let t = 0; t < tiles.length; t++) {
+        const tileOff = tiles[t];
+        for (let i = 0; i < trail.length - 1; i++) {
+          if (segCount >= this._issTrailMaxSegs) break;
+          const a = trail[i];
+          const b = trail[i + 1];
+          // Split antimeridian crossings cleanly in 2D
+          if (m < 0.85 && Math.abs(b.lon - a.lon) > 180) continue;
+
+          morphPointCPU(a.lon, a.lat, rISS, m, tileOff, this.rotLon, this.rotLat, pan2DX, pan2DY, this._tmpVec);
+          const ax = this._tmpVec.x;
+          const ay = this._tmpVec.y;
+          const az = this._tmpVec.z;
+
+          morphPointCPU(b.lon, b.lat, rISS, m, tileOff, this.rotLon, this.rotLat, pan2DX, pan2DY, this._tmpVec);
+          const bx = this._tmpVec.x;
+          const by = this._tmpVec.y;
+          const bz = this._tmpVec.z;
+
+          const base = segCount * 6;
+          posArr[base] = ax;
+          posArr[base + 1] = ay;
+          posArr[base + 2] = az;
+          posArr[base + 3] = bx;
+          posArr[base + 4] = by;
+          posArr[base + 5] = bz;
+
+          const fadeA = a.tRel <= 0 ? Math.pow(Math.max(0, 1 + a.tRel), 1.7) : Math.pow(Math.max(0, 1 - a.tRel), 1.6) * 0.45;
+          const fadeB = b.tRel <= 0 ? Math.pow(Math.max(0, 1 + b.tRel), 1.7) : Math.pow(Math.max(0, 1 - b.tRel), 1.6) * 0.45;
+
+          colArr[base] = 0.35 * fadeA;
+          colArr[base + 1] = 0.88 * fadeA;
+          colArr[base + 2] = 1.0 * fadeA;
+          colArr[base + 3] = 0.35 * fadeB;
+          colArr[base + 4] = 0.88 * fadeB;
+          colArr[base + 5] = 1.0 * fadeB;
+
+          segCount++;
+        }
+      }
+
+      this._issTrailGeom.attributes.position.needsUpdate = true;
+      this._issTrailGeom.attributes.color.needsUpdate = true;
+      this._issTrailGeom.setDrawRange(0, segCount * 2);
+    }
   }
 }

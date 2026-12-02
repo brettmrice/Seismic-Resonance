@@ -6,7 +6,7 @@
   <title>Seismic Resonance — Real-Time Earthquake Sonification</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400..800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -265,6 +265,29 @@
           </label>
         </div>
 
+        <div class="toggle-row">
+          <span>Show Moon</span>
+          <div class="toggle-row-actions">
+            <button type="button" id="btn-locate-moon" class="btn-locate-moon" title="Rotate globe to frame the Moon">Locate</button>
+            <label class="switch">
+              <input type="checkbox" id="toggle-moon" checked />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="toggle-row">
+          <span>Show ISS</span>
+          <div class="toggle-row-actions">
+            <button type="button" id="btn-locate-iss" class="btn-locate-moon" title="Center view on the ISS">Locate</button>
+            <button type="button" id="btn-follow-iss" class="btn-locate-moon btn-follow-iss" aria-pressed="false" title="Lock camera to follow the ISS">Follow</button>
+            <label class="switch">
+              <input type="checkbox" id="toggle-iss" checked />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+
         <div class="plate-legend" aria-label="Tectonic Plate Boundary Types">
           <div class="plate-legend-item" title="One plate dives beneath the overriding plate (sloped 3D slab)">
             <span class="plate-swatch plate-swatch--subduction"></span>
@@ -371,7 +394,9 @@
               <li>
                 <strong>Data Sources:</strong> Live earthquake data from the
                 <a href="https://earthquake.usgs.gov/earthquakes/feed/v1.0/geojson.php" target="_blank" rel="noopener noreferrer">USGS Earthquake Hazards Program</a>
-                GeoJSON feeds, paired with world landmass and tectonic plate boundary datasets.
+                GeoJSON feeds and
+                <a href="https://earthquake.usgs.gov/fdsnws/event/1/" target="_blank" rel="noopener noreferrer">USGS FDSN Event Web Service</a>,
+                paired with world landmass and classified tectonic plate boundary GeoJSON datasets.
               </li>
             </ul>
           </section>
@@ -379,18 +404,21 @@
           <section class="readme-section">
             <h3>What This Web App Is</h3>
             <p>
-              <strong>Seismic Resonance</strong> transforms global tectonic activity into a tactile, spatial low-frequency soundscape (24 Hz–420 Hz, visualized on a 20 Hz–450 Hz stereo spectrum). As earthquakes occur—or replay in a continuous time-lapse stream—each tremor is rendered as an expanding seismic wave on a full-bleed world map and synthesized in real time using a custom Web Audio sub-bass engine.
+              <strong>Seismic Resonance</strong> transforms global tectonic activity into a tactile, spatial low-frequency soundscape (<code>24 Hz–420 Hz</code>, visualized on a <code>20 Hz–450 Hz</code> stereo spectrum). As earthquakes occur—or replay in a continuous time-lapse stream—each tremor is rendered as an expanding seismic wave within a concentric-depth 3D globe (or 2D projection) and synthesized in real time using a custom Web Audio sub-bass engine.
             </p>
           </section>
 
           <section class="readme-section">
-            <h3>Key Features &amp; Sonification Mapping</h3>
+            <h3>Key Features</h3>
             <ul class="readme-list">
-              <li><strong>Live USGS Seismic Feeds:</strong> Switch between <em>Past Hour (All)</em>, <em>Past 24 Hours (All)</em>, <em>Past 24 Hours (M2.5+)</em>, and <em>Past 7 Days (M4.5+)</em>, with automatic polling every 30 seconds.</li>
-              <li><strong>Time-Lapse Stream &amp; Live Mode:</strong> Replay recent global activity at <code>60×</code>, <code>180×</code>, <code>360×</code>, <code>480×</code>, or <code>900×</code> speed, or switch to <em>Live Only</em> to listen strictly for newly arriving earthquakes.</li>
-              <li><strong>Low-Frequency Sub-Bass Synth:</strong> Choose between <em>Tectonic Rumble</em>, <em>Sub-Bass Pulse</em>, and <em>Abyssal Pad</em> timbres across four harmonic scales (<em>Deep Dorian</em>, <em>Phrygian Dominant</em>, <em>Minor Pentatonic</em>, <em>Just Intonation Drone</em>), with adjustable root frequency (<code>27.5–65.4 Hz</code>) and an optional continuous <strong>41 Hz Earth Drone</strong>.</li>
-              <li><strong>Spatial &amp; Depth Mapping:</strong> Depth is color-coded—Shallow (<code>&lt; 70 km</code>, Magma Coral), Mid (<code>70–300 km</code>, Amber Gold), and Deep (<code>≥ 300 km</code>, Abyssal Cyan)—and mapped to pitch/envelope, while longitude pans across the stereo field into dual L/R spectrum analyzers.</li>
-              <li><strong>Interactive 3D Globe:</strong> Drag to rotate and scroll to zoom across the globe, toggle tectonic plate boundaries, click any quake to audition its sound, or <code>Shift + Click</code> anywhere on the globe to trigger a synthetic tremor.</li>
+              <li><strong>3D Concentric Depth Globe &amp; 2D Multi-Plane Map:</strong> Switch seamlessly between <strong>3D Globe</strong> and <strong>2D Projection</strong> modes. Oceans, graticule, true solar day/night terminator lighting (<code>23.439°</code> axial tilt), and tectonic boundaries form the base layer; earthquakes sit at radial depths proportional to hypocenter depth (<code>0–700 km</code>) with rising waves; frosted land masses float on top.</li>
+              <li><strong>Classified Tectonic Plate Boundaries &amp; Solar Dial:</strong> Toggleable plate overlay with distinct 3D geometry for <strong>Subduction</strong> (dips under), <strong>Divergent</strong> (rift), <strong>Transform</strong> (shear), and <strong>Collision</strong> (uplift) boundaries, plus a bottom radial Local Solar Time dial aligned with the sun.</li>
+              <li><strong>Interactive Globe &amp; Map Controls:</strong> Drag to rotate/pan, scroll to zoom, reset view with the <strong>Zoom</strong> button, click any quake to audition its sound, or <code>Shift + Click</code> anywhere to trigger a synthetic tremor.</li>
+              <li><strong>Live USGS Feeds &amp; Local SQLite Catalog:</strong> Switch between <em>Past Hour (All Quakes)</em>, <em>Past 24 Hours (All Quakes)</em>, <em>Past 24 Hours (M2.5+)</em>, and <em>Past 7 Days (M4.5+)</em> (polled every 30s), or query a local <code>data/usgs_quakes.db</code> SQLite catalog (<code>1900–present</code>) by date range, region/place, and event limit.</li>
+              <li><strong>Time-Lapse Stream, Live Mode &amp; Cinema Mode:</strong> Replay at <code>60×</code>, <code>180×</code>, <code>360×</code>, <code>480×</code>, or <code>900×</code> speed, pause/resume from the header, or switch to <em>Live Only</em>. Side panels and top controls auto-hide after 10 seconds of inactivity (or enter <strong>Cinema Mode</strong> / <strong>Fullscreen</strong> manually) with magnitude-based auto-zoom.</li>
+              <li><strong>Low-Frequency Sub-Bass &amp; Surround Synth:</strong> Choose <em>Tectonic Rumble</em>, <em>Sub-Bass Pulse</em>, or <em>Abyssal Pad</em> across four scales (<em>Deep Dorian</em>, <em>Phrygian Dominant</em>, <em>Minor Pentatonic</em>, <em>Just Intonation Drone</em>), speaker layouts (<code>1.0</code>, <code>2.0</code>, <code>4.0</code>, <code>5.1</code>, <code>7.1</code> with LFE), adjustable root frequency (<code>27.5–65.4 Hz</code>), and an optional <strong>41 Hz Earth Drone</strong>.</li>
+              <li><strong>Spatial &amp; Depth Mapping:</strong> Depth is color-coded—Shallow (<code>&lt; 70 km</code>, Magma Coral), Mid (<code>70–300 km</code>, Amber Gold), and Deep (<code>≥ 300 km</code>, Abyssal Cyan)—and mapped to pitch/envelope, while longitude pans across the stereo/surround field into dual L/R spectrum analyzers.</li>
+              <li><strong>In-Browser &amp; Offline Stream Recorder:</strong> Click <strong>REC</strong> to record a 1-cycle pass in-browser (with discrete multichannel <code>.wav</code> export for surround), or use <code>recorder/record.py</code> for deterministic 4K/8K, high-FPS, 10-bit HDR capture and <code>remux.py</code> to mux video + multichannel audio.</li>
             </ul>
           </section>
 
@@ -398,7 +426,42 @@
             <h3>Running Locally</h3>
             <p>Start the built-in Python development server or run the verification suite:</p>
             <pre class="readme-code"><code>python local.py
+python local.py --port 8080 --no-browser
 python local.py --test</code></pre>
+          </section>
+
+          <section class="readme-section">
+            <h3>Local USGS SQLite Database (<code>usgs_db.py</code>)</h3>
+            <p>Sync and query the historical USGS catalog locally into <code>data/usgs_quakes.db</code>:</p>
+            <pre class="readme-code"><code>python usgs_db.py sync
+python usgs_db.py update
+python usgs_db.py status
+python usgs_db.py query --start 2026-11-01 --min-mag 4.5</code></pre>
+          </section>
+
+          <section class="readme-section">
+            <h3>Stream Recording &amp; Remuxing</h3>
+            <p>Use <strong>REC</strong> in the top bar for in-browser capture, or run the headless Playwright + FFmpeg recorder and remuxer:</p>
+            <pre class="readme-code"><code>pip install -r recorder/requirements.txt
+playwright install chromium
+python recorder/record.py --date yesterday --resolution 4k --fps 60 --quality high
+python remux.py</code></pre>
+          </section>
+
+          <section class="readme-section">
+            <h3>Project Structure</h3>
+            <ul class="readme-list">
+              <li><code>index.html</code> &amp; <code>styles.css</code> — Full-bleed UI, controls, modals, and responsive HUD styling</li>
+              <li><code>src/main.js</code> — App state, stream playback, cinema/idle HUD, solar dial, and local DB integration</li>
+              <li><code>src/map.js</code> &amp; <code>src/triangulate.js</code> — Three.js WebGL 3D/2D globe, solar lighting, depth layers, and 3D tectonic plate geometry</li>
+              <li><code>src/audio.js</code> — Web Audio sub-bass synthesizer, harmonic scales, 41 Hz drone, and mono/stereo/surround routing</li>
+              <li><code>src/usgs.js</code> — Live USGS GeoJSON feed client and local DB API client</li>
+              <li><code>src/recorder.js</code> — In-browser <code>MediaRecorder</code> / multichannel WAV capture and offline CLI command builder</li>
+              <li><code>local.py</code> — Local Python HTTP server, <code>/api/usgs/*</code> endpoints, and <code>--test</code> verification suite</li>
+              <li><code>usgs_db.py</code> — Resumable USGS FDSN catalog syncer and SQLite CLI explorer</li>
+              <li><code>recorder/record.py</code> &amp; <code>remux.py</code> — Headless Playwright + FFmpeg stream recorder and video/audio remuxer</li>
+              <li><code>data/</code> — Landmass (<code>land-110m.geojson</code>), classified tectonic plates (<code>tectonic-plates.geojson</code>), and SQLite DB (<code>usgs_quakes.db</code>)</li>
+            </ul>
           </section>
         </div>
       </div>
