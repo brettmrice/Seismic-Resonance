@@ -3045,15 +3045,19 @@ export class SeismicMap {
       const degScaleLat = 90; // 1 world unit in 2D Y = 90 deg lat
       const degScaleLon = 90 / Math.max(0.18, cosPhi);
 
-      const ringCount = w.timbre === 'subduction' ? 4 : 3;
+      const isChime = w.timbre === 'windchime';
+      const ringCount = isChime || w.timbre === 'subduction' ? 4 : 3;
       const baseMaxWorldR = w.maxRadius * worldPerPx * 1.15;
 
       for (let i = 0; i < ringCount; i++) {
-        const ringDelay = i * 0.14;
+        const ringDelay = i * (isChime ? 0.11 : 0.14);
         if (t <= ringDelay) continue;
         const rt = Math.min(1, (t - ringDelay) / (1 - ringDelay));
         const ringFade = Math.pow(1 - rt, 1.3) * envelope;
-        const alpha = (0.72 - i * 0.14) * ringFade;
+        let alpha = (0.72 - i * 0.14) * ringFade;
+        if (isChime && i === 3) {
+          alpha *= 0.82 + 0.18 * Math.sin(rt * Math.PI * 6 + (w.phaseA ?? 0));
+        }
         if (alpha <= 0.01) continue;
 
         // Expand outward along event depth rStart and bulge upward toward R_LAND as a soap-bubble cap
@@ -3066,7 +3070,7 @@ export class SeismicMap {
         const phaseA = w.phaseA ?? 0;
         const phaseB = w.phaseB ?? 1.1;
         const phaseC = w.phaseC ?? 2.4;
-        const wobbleAmp = w.wobbleAmp ?? 0.038;
+        const wobbleAmp = (w.wobbleAmp ?? 0.038) * (isChime ? 0.52 : 1.0);
         const freqScale = Math.max(0.65, Math.min(2.2, (w.freq || 36.7) / 36.7));
         const drift = rt * (2.0 + freqScale * 1.0) + i * 0.95;
         const radialSpread = 0.35 + 0.65 * rt;
@@ -3131,14 +3135,18 @@ export class SeismicMap {
             }
           }
 
+          const ringR = isChime && i === 3 ? cr + (1 - cr) * 0.42 : cr;
+          const ringG = isChime && i === 3 ? cg + (1 - cg) * 0.42 : cg;
+          const ringB = isChime && i === 3 ? cb + (1 - cb) * 0.42 : cb;
+
           posAttr.needsUpdate = true;
-          line.material.color.setRGB(cr, cg, cb);
+          line.material.color.setRGB(ringR, ringG, ringB);
           line.material.opacity = Math.min(1, alpha);
           line.visible = true;
 
           ripPosAttr.needsUpdate = true;
           ripple.geometry.computeVertexNormals();
-          ripple.material.uniforms.uColor.value.setRGB(cr, cg, cb);
+          ripple.material.uniforms.uColor.value.setRGB(ringR, ringG, ringB);
           ripple.material.uniforms.uAlpha.value = Math.min(1, alpha) * 0.55;
           ripple.material.uniforms.uPhase.value = phaseA + i * 1.3;
           ripple.material.uniforms.uProgress.value = rt;

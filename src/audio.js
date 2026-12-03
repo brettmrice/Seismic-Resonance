@@ -11,6 +11,8 @@ const SCALES = {
 const JUST_RATIOS = [1, 9 / 8, 5 / 4, 4 / 3, 3 / 2, 5 / 3, 15 / 8, 2, 9 / 4, 5 / 2, 3];
 
 const MAX_POLYPHONY = 14;
+const CHIME_STYLES = ['tubular', 'bamboo', 'bowl', 'crystal'];
+const CHIME_TONES = ['clean', 'dark', 'bright'];
 const SUPPORTED_CHANNEL_LAYOUTS = [1, 2, 4, 6, 8];
 const AUDIO_QUALITY_PRESETS = {
   standard: { bitDepth: 16, oversample: 'none', targetSampleRate: null },
@@ -76,6 +78,8 @@ export class SeismicAudioEngine {
     this.rootFreq = 36.7; // D1
     this.scale = 'dorian';
     this.timbre = 'tectonic';
+    this.chimeStyle = 'tubular';
+    this.chimeTone = 'clean';
   }
 
   async init(externalCtx = null) {
@@ -153,7 +157,7 @@ export class SeismicAudioEngine {
     // Musical high-frequency sculpting that preserves transient definition & harmonic air
     this.masterLowpass = this.ctx.createBiquadFilter();
     this.masterLowpass.type = 'lowpass';
-    this.masterLowpass.frequency.value = 1600;
+    this.masterLowpass.frequency.value = this._getTargetMasterLowpass();
     this.masterLowpass.Q.value = 0.6;
 
     this.masterGain = this.ctx.createGain();
@@ -466,8 +470,57 @@ export class SeismicAudioEngine {
     this.scale = scaleName;
   }
 
+  _getTargetMasterLowpass() {
+    return this.timbre === 'windchime' && this.chimeTone === 'bright' ? 3200 : 1600;
+  }
+
+  _updateMasterLowpass() {
+    if (!this.masterLowpass || !this.ctx) return;
+    const target = this._getTargetMasterLowpass();
+    if (this.ctx.currentTime === 0) {
+      this.masterLowpass.frequency.value = target;
+    } else {
+      this.masterLowpass.frequency.setTargetAtTime(target, this.ctx.currentTime, 0.04);
+    }
+  }
+
   setTimbre(timbreName) {
     this.timbre = timbreName;
+    this._updateMasterLowpass();
+  }
+
+  setChimeStyle(style) {
+    this.chimeStyle = CHIME_STYLES.includes(style) ? style : 'tubular';
+  }
+
+  setChimeTone(tone) {
+    this.chimeTone = CHIME_TONES.includes(tone) ? tone : 'clean';
+    this._updateMasterLowpass();
+  }
+
+  getVoiceProfile(magNorm, depthNorm, timbre = this.timbre, chimeStyle = this.chimeStyle) {
+    const duration = 1.1 + magNorm * 5.1;
+    if (timbre === 'windchime') {
+      const sDelay = 0;
+      if (chimeStyle === 'bamboo') {
+        return { duration, sDelay, attack: 0.006, totalDuration: duration * 0.85 + 0.6 };
+      }
+      if (chimeStyle === 'bowl') {
+        return { duration, sDelay, attack: 0.09 + magNorm * 0.14, totalDuration: duration + 2.6 };
+      }
+      if (chimeStyle === 'crystal') {
+        return { duration, sDelay, attack: 0.005, totalDuration: duration + 1.6 };
+      }
+      return { duration, sDelay, attack: 0.008, totalDuration: duration + 1.8 };
+    }
+    if (timbre === 'abyssal') {
+      return { duration, sDelay: 0, attack: 0.38 + magNorm * 0.55, totalDuration: duration + 1.4 };
+    }
+    if (timbre === 'subpulse') {
+      return { duration, sDelay: 0, attack: 0.025, totalDuration: duration };
+    }
+    const sDelay = 0.06 + (1 - depthNorm) * 0.07;
+    return { duration, sDelay, attack: sDelay + 0.055, totalDuration: sDelay + duration };
   }
 
   setDrone(on) {
@@ -612,16 +665,7 @@ export class SeismicAudioEngine {
     const depth = Math.max(0, Math.min(650, quake.depth ?? 10));
     const depthNorm = 1 - depth / 650; // 1 = shallow, 0 = very deep
 
-    const duration = 1.1 + magNorm * 5.1;
-    const isAbyssal = this.timbre === 'abyssal';
-    const isSubpulse = this.timbre === 'subpulse';
-    const sDelay = !isAbyssal && !isSubpulse ? 0.06 + (1 - depthNorm) * 0.07 : 0;
-    const attack = isAbyssal
-      ? 0.38 + magNorm * 0.55
-      : isSubpulse
-        ? 0.025
-        : sDelay + 0.055;
-    const totalDuration = isAbyssal ? duration + 1.4 : sDelay + duration;
+    const { duration, sDelay, attack, totalDuration } = this.getVoiceProfile(magNorm, depthNorm);
 
     if (!this.ctx || !this.enabled) {
       return {
@@ -698,24 +742,51 @@ export class SeismicAudioEngine {
 
     // Depth-coupled subterranean reverb send: shallow = drier/closer, deep = vast/reverberant
     const reverbSend = this.ctx.createGain();
-    reverbSend.gain.value = 0.25 + (1 - depthNorm) * 0.40;
+    if (this.timbre === 'windchime') {
+      if (this.chimeTone === 'dark') {
+        reverbSend.gain.value = 0.30 + (1 - depthNorm) * 0.42;
+      } else if (this.chimeTone === 'bright') {
+        reverbSend.gain.value = 0.42 + (1 - depthNorm) * 0.40;
+      } else {
+        reverbSend.gain.value = 0.38 + (1 - depthNorm) * 0.42;
+      }
+    } else {
+      reverbSend.gain.value = 0.25 + (1 - depthNorm) * 0.40;
+    }
     panner.reverbOutput.connect(reverbSend);
     reverbSend.connect(this.reverbBus);
 
-    // Per-voice analog warmth shaper (eliminates master-bus intermodulation distortion)
-    const voiceWarmth = this.ctx.createWaveShaper();
-    voiceWarmth.curve = this.warmthCurve;
-    voiceWarmth.oversample = '2x';
-    voiceWarmth.connect(panner.input);
-
     const voiceFilter = this.ctx.createBiquadFilter();
     voiceFilter.type = 'lowpass';
-    voiceFilter.Q.value = 1.2 + magNorm * 1.8;
-    // Shallow quakes open brighter for tactile P-wave detail; deep quakes stay dark
-    const cutoffStart = 120 + magNorm * 360 + depthNorm * 90;
-    voiceFilter.frequency.setValueAtTime(cutoffStart, now);
-    voiceFilter.frequency.exponentialRampToValueAtTime(Math.max(48, cutoffStart * 0.36), now + duration);
-    voiceFilter.connect(voiceWarmth);
+
+    if (this.timbre === 'windchime' && this.chimeTone !== 'dark') {
+      voiceFilter.Q.value = (this.chimeTone === 'bright' ? 0.6 : 0.7) + magNorm * (this.chimeTone === 'bright' ? 0.5 : 0.6);
+      const cutoffStart =
+        this.chimeTone === 'bright'
+          ? 1800 + magNorm * 900 + depthNorm * 500
+          : 850 + magNorm * 450 + depthNorm * 250;
+      const cutoffEnd =
+        this.chimeTone === 'bright'
+          ? Math.max(480, cutoffStart * 0.42)
+          : Math.max(240, cutoffStart * 0.40);
+      voiceFilter.frequency.setValueAtTime(cutoffStart, now);
+      voiceFilter.frequency.exponentialRampToValueAtTime(cutoffEnd, now + totalDuration);
+      voiceFilter.connect(panner.input);
+    } else {
+      // Per-voice analog warmth shaper (eliminates master-bus intermodulation distortion)
+      const voiceWarmth = this.ctx.createWaveShaper();
+      voiceWarmth.curve = this.warmthCurve;
+      voiceWarmth.oversample = '2x';
+      voiceWarmth.connect(panner.input);
+
+      voiceFilter.Q.value = 1.2 + magNorm * 1.8;
+      // Shallow quakes open brighter for tactile P-wave detail; deep quakes stay dark
+      const cutoffStart = 120 + magNorm * 360 + depthNorm * 90;
+      const sweepDur = this.timbre === 'windchime' ? totalDuration : duration;
+      voiceFilter.frequency.setValueAtTime(cutoffStart, now);
+      voiceFilter.frequency.exponentialRampToValueAtTime(Math.max(48, cutoffStart * 0.36), now + sweepDur);
+      voiceFilter.connect(voiceWarmth);
+    }
 
     const routing = { subDest: subPanner.input, bodyDest: voiceFilter };
 
@@ -724,6 +795,8 @@ export class SeismicAudioEngine {
       endAnchor = this._playSubPulse(freq, now, duration, gainLevel, magNorm, routing);
     } else if (this.timbre === 'abyssal') {
       endAnchor = this._playAbyssalPad(freq, now, duration, gainLevel, magNorm, routing);
+    } else if (this.timbre === 'windchime') {
+      endAnchor = this._playWindChime(freq, now, totalDuration, attack, gainLevel, magNorm, depthNorm, routing);
     } else {
       endAnchor = this._playTectonicRumble(freq, now, duration, gainLevel, magNorm, depthNorm, routing);
     }
@@ -1017,6 +1090,107 @@ export class SeismicAudioEngine {
     osc2.stop(end + 0.05);
     subOsc.stop(end + 0.05);
     return osc1;
+  }
+
+  _playWindChime(freq, now, totalDuration, attack, gainLevel, magNorm, depthNorm, routing) {
+    const { subDest, bodyDest } = routing;
+    const nyquistCap = (this.ctx.sampleRate || 48000) * 0.42;
+    const chimeFreq = Math.min(nyquistCap, freq * 2);
+    const subFreq = Math.max(24, freq);
+    const style = this.chimeStyle || 'tubular';
+
+    const addPartial = (type, f, peakGain, atk, decayDur, dest) => {
+      if (f > nyquistCap || peakGain <= 0.0002) return null;
+      const osc = this.ctx.createOscillator();
+      osc.type = type;
+      osc.frequency.setValueAtTime(f, now);
+
+      const g = this.ctx.createGain();
+      const safeAtk = Math.max(0.002, atk);
+      const stopTime = now + Math.max(safeAtk + 0.03, decayDur);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(peakGain, now + safeAtk);
+      g.gain.exponentialRampToValueAtTime(0.0001, stopTime);
+
+      osc.connect(g);
+      g.connect(dest);
+      osc.start(now);
+      osc.stop(stopTime + 0.05);
+      return osc;
+    };
+
+    let endAnchor = null;
+
+    if (style === 'bamboo') {
+      endAnchor = addPartial('sine', chimeFreq, gainLevel * 0.34, attack, totalDuration, bodyDest);
+      addPartial('sine', chimeFreq * 1.0018, gainLevel * 0.28, attack, totalDuration, bodyDest);
+      addPartial('sine', chimeFreq * 2.02, gainLevel * (0.18 + magNorm * 0.08), 0.005, totalDuration * 0.48, bodyDest);
+      addPartial('triangle', chimeFreq * 3.04, gainLevel * (0.08 + magNorm * 0.06), 0.004, totalDuration * 0.24, bodyDest);
+
+      // Woody knock pitch drop
+      const knockOsc = this.ctx.createOscillator();
+      knockOsc.type = 'sine';
+      knockOsc.frequency.setValueAtTime(Math.min(nyquistCap, chimeFreq * 2.4), now);
+      knockOsc.frequency.exponentialRampToValueAtTime(Math.max(24, chimeFreq * 1.35), now + 0.032);
+      const knockGain = this.ctx.createGain();
+      knockGain.gain.setValueAtTime(0.0001, now);
+      knockGain.gain.linearRampToValueAtTime(gainLevel * (0.18 + magNorm * 0.08), now + 0.003);
+      knockGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
+      knockOsc.connect(knockGain);
+      knockGain.connect(bodyDest);
+      knockOsc.start(now);
+      knockOsc.stop(now + 0.09);
+
+      if (this.noiseBuffer) {
+        const noise = this.ctx.createBufferSource();
+        noise.buffer = this.noiseBuffer;
+        noise.loop = true;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(Math.min(1800, chimeFreq * 3.5), now);
+        bp.Q.value = 3.0;
+        const ng = this.ctx.createGain();
+        ng.gain.setValueAtTime(0.0001, now);
+        ng.gain.linearRampToValueAtTime(gainLevel * (0.22 + magNorm * 0.14), now + 0.004);
+        ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
+        noise.connect(bp);
+        bp.connect(ng);
+        ng.connect(bodyDest);
+        noise.start(now);
+        noise.stop(now + 0.08);
+      }
+
+      addPartial('sine', subFreq, gainLevel * (0.30 + magNorm * 0.14), 0.015, totalDuration * 0.62, subDest);
+    } else if (style === 'bowl') {
+      endAnchor = addPartial('sine', chimeFreq, gainLevel * 0.27, attack, totalDuration, bodyDest);
+      addPartial('sine', chimeFreq * 1.0055, gainLevel * 0.27, attack, totalDuration, bodyDest);
+      addPartial('sine', chimeFreq * 2.71, gainLevel * (0.10 + magNorm * 0.05), attack * 1.35, totalDuration * 0.72, bodyDest);
+      addPartial('sine', chimeFreq * 2.724, gainLevel * (0.10 + magNorm * 0.05), attack * 1.35, totalDuration * 0.72, bodyDest);
+      addPartial('sine', chimeFreq * 4.46, gainLevel * (0.07 + magNorm * 0.07) * (0.4 + depthNorm * 0.6), attack * 1.6, totalDuration * 0.45, bodyDest);
+      addPartial('sine', chimeFreq * 1.5, gainLevel * 0.14, 0.025, 0.24, bodyDest);
+      addPartial('sine', subFreq, gainLevel * (0.38 + magNorm * 0.18), attack, totalDuration * 0.85, subDest);
+    } else if (style === 'crystal') {
+      endAnchor = addPartial('sine', chimeFreq, gainLevel * 0.27, attack, totalDuration, bodyDest);
+      addPartial('sine', chimeFreq * 1.0022, gainLevel * 0.27, attack, totalDuration, bodyDest);
+      addPartial('sine', chimeFreq * 2.0, gainLevel * (0.11 + magNorm * 0.04), 0.005, totalDuration * 0.65, bodyDest);
+      addPartial('sine', chimeFreq * 2.003, gainLevel * (0.11 + magNorm * 0.04), 0.005, totalDuration * 0.65, bodyDest);
+      addPartial('sine', chimeFreq * 3.0, gainLevel * (0.12 + magNorm * 0.07), 0.004, totalDuration * 0.42, bodyDest);
+      addPartial('sine', chimeFreq * 4.0, gainLevel * (0.06 + magNorm * 0.06) * (0.4 + depthNorm * 0.6), 0.004, totalDuration * 0.28, bodyDest);
+      addPartial('sine', Math.min(3100, chimeFreq * 6.0), gainLevel * (0.09 + magNorm * 0.06), 0.002, 0.036, bodyDest);
+      addPartial('sine', subFreq, gainLevel * (0.30 + magNorm * 0.14), 0.015, totalDuration * 0.70, subDest);
+    } else {
+      // 'tubular' (Deep Tubular Metal)
+      endAnchor = addPartial('sine', chimeFreq, gainLevel * 0.28, attack, totalDuration, bodyDest);
+      addPartial('sine', chimeFreq * 1.0028, gainLevel * 0.28, attack, totalDuration, bodyDest);
+      addPartial('sine', chimeFreq * 2.0, gainLevel * 0.14, attack, totalDuration * 0.55, bodyDest);
+      addPartial('sine', chimeFreq * 2.756, gainLevel * (0.10 + magNorm * 0.06), 0.005, totalDuration * 0.42, bodyDest);
+      addPartial('sine', chimeFreq * 2.761, gainLevel * (0.10 + magNorm * 0.06), 0.005, totalDuration * 0.42, bodyDest);
+      addPartial('sine', chimeFreq * 5.404, gainLevel * (0.07 + magNorm * 0.08) * (0.45 + depthNorm * 0.55), 0.004, totalDuration * 0.22, bodyDest);
+      addPartial('triangle', chimeFreq * 4.18, gainLevel * (0.14 + magNorm * 0.10), 0.003, 0.055, bodyDest);
+      addPartial('sine', subFreq, gainLevel * (0.34 + magNorm * 0.16), 0.018, totalDuration * 0.72, subDest);
+    }
+
+    return endAnchor;
   }
 
   /**
@@ -1359,6 +1533,8 @@ export class SeismicAudioEngine {
     droneEnabled = false,
     volume = 0.8,
     timbre = 'tectonic',
+    chimeStyle = 'tubular',
+    chimeTone = 'clean',
     scale = 'dorian',
     rootFreq = 36.7,
   } = {}) {
@@ -1378,6 +1554,8 @@ export class SeismicAudioEngine {
     engine.droneEnabled = Boolean(droneEnabled);
     engine.volume = volume;
     engine.timbre = timbre;
+    engine.setChimeStyle(chimeStyle);
+    engine.setChimeTone(chimeTone);
     engine.scale = scale;
     engine.rootFreq = rootFreq;
 

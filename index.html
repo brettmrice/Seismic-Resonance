@@ -192,8 +192,29 @@
             <option value="tectonic" selected>Tectonic Rumble (Sub + Noise)</option>
             <option value="subpulse">Sub-Bass Pulse (Pure Deep)</option>
             <option value="abyssal">Abyssal Pad (Slow Swell)</option>
+            <option value="windchime">Low-Frequency Wind Chime (Resonant)</option>
           </select>
         </label>
+
+        <div class="windchime-controls" id="windchime-controls" style="display: none;">
+          <label class="field">
+            <span>Chime Style</span>
+            <select id="select-chime-style">
+              <option value="tubular" selected>Deep Tubular Metal</option>
+              <option value="bamboo">Hollow Bamboo / Wood</option>
+              <option value="bowl">Temple Singing Bowl</option>
+              <option value="crystal">Crystalline Harmonic</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Chime Tone</span>
+            <select id="select-chime-tone">
+              <option value="clean" selected>Clean Resonant</option>
+              <option value="dark">Dark Subterranean</option>
+              <option value="bright">Bright Extended</option>
+            </select>
+          </label>
+        </div>
 
         <label class="field">
           <span>Harmonic Scale</span>
@@ -416,7 +437,7 @@
               <li><strong>Interactive Globe &amp; Map Controls:</strong> Drag to rotate/pan, scroll to zoom, reset view with the <strong>Zoom</strong> button, click any quake to audition its sound, or <code>Shift + Click</code> anywhere to trigger a synthetic tremor.</li>
               <li><strong>Live USGS Feeds &amp; Local SQLite Catalog:</strong> Switch between <em>Past Hour (All Quakes)</em>, <em>Past 24 Hours (All Quakes)</em>, <em>Past 24 Hours (M2.5+)</em>, and <em>Past 7 Days (M4.5+)</em> (polled every 30s), or query a local <code>data/usgs_quakes.db</code> SQLite catalog (<code>1900–present</code>) by date range, region/place, and event limit.</li>
               <li><strong>Time-Lapse Stream, Live Mode &amp; Cinema Mode:</strong> Replay at <code>60×</code>, <code>180×</code>, <code>360×</code>, <code>480×</code>, or <code>900×</code> speed, pause/resume from the header, or switch to <em>Live Only</em>. Side panels and top controls auto-hide after 10 seconds of inactivity (or enter <strong>Cinema Mode</strong> / <strong>Fullscreen</strong> manually) with magnitude-based auto-zoom.</li>
-              <li><strong>Low-Frequency Sub-Bass &amp; Surround Synth:</strong> Choose <em>Tectonic Rumble</em>, <em>Sub-Bass Pulse</em>, or <em>Abyssal Pad</em> across four scales (<em>Deep Dorian</em>, <em>Phrygian Dominant</em>, <em>Minor Pentatonic</em>, <em>Just Intonation Drone</em>), speaker layouts (<code>1.0</code>, <code>2.0</code>, <code>4.0</code>, <code>5.1</code>, <code>7.1</code> with LFE), adjustable root frequency (<code>27.5–65.4 Hz</code>), and an optional <strong>41 Hz Earth Drone</strong>.</li>
+              <li><strong>Low-Frequency Sub-Bass &amp; Surround Synth:</strong> Choose <em>Tectonic Rumble</em>, <em>Sub-Bass Pulse</em>, <em>Abyssal Pad</em>, or <em>Low-Frequency Wind Chime</em> (Tubular Metal, Hollow Bamboo, Singing Bowl, Crystalline) across four scales (<em>Deep Dorian</em>, <em>Phrygian Dominant</em>, <em>Minor Pentatonic</em>, <em>Just Intonation Drone</em>), speaker layouts (<code>1.0</code>, <code>2.0</code>, <code>4.0</code>, <code>5.1</code>, <code>7.1</code> with LFE), adjustable root frequency (<code>27.5–65.4 Hz</code>), and an optional <strong>41 Hz Earth Drone</strong>.</li>
               <li><strong>Spatial &amp; Depth Mapping:</strong> Depth is color-coded—Shallow (<code>&lt; 70 km</code>, Magma Coral), Mid (<code>70–300 km</code>, Amber Gold), and Deep (<code>≥ 300 km</code>, Abyssal Cyan)—and mapped to pitch/envelope, while longitude pans across the stereo/surround field into dual L/R spectrum analyzers.</li>
               <li><strong>In-Browser &amp; Offline Stream Recorder:</strong> Click <strong>REC</strong> to record a 1-cycle pass in-browser (with discrete multichannel <code>.wav</code> export for surround), or use <code>recorder/record.py</code> for deterministic 4K/8K, high-FPS, 10-bit HDR capture and <code>remux.py</code> to mux video + multichannel audio.</li>
             </ul>
@@ -536,6 +557,26 @@ python remux.py</code></pre>
               <option value="tectonic" selected>Tectonic Rumble</option>
               <option value="subpulse">Sub-Bass Pulse</option>
               <option value="abyssal">Abyssal Pad</option>
+              <option value="windchime">Low-Frequency Wind Chime</option>
+            </select>
+          </label>
+
+          <label class="field hidden" id="rec-chime-style-row">
+            <span>Chime Style</span>
+            <select id="rec-chime-style">
+              <option value="tubular" selected>Deep Tubular Metal</option>
+              <option value="bamboo">Hollow Bamboo / Wood</option>
+              <option value="bowl">Temple Singing Bowl</option>
+              <option value="crystal">Crystalline Harmonic</option>
+            </select>
+          </label>
+
+          <label class="field hidden" id="rec-chime-tone-row">
+            <span>Chime Tone</span>
+            <select id="rec-chime-tone">
+              <option value="clean" selected>Clean Resonant</option>
+              <option value="dark">Dark Subterranean</option>
+              <option value="bright">Bright Extended</option>
             </select>
           </label>
 

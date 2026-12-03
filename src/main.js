@@ -194,6 +194,9 @@ class App {
     this.valMinMag = document.getElementById('val-min-mag');
 
     this.selectTimbre = document.getElementById('select-timbre');
+    this.windchimeControls = document.getElementById('windchime-controls');
+    this.selectChimeStyle = document.getElementById('select-chime-style');
+    this.selectChimeTone = document.getElementById('select-chime-tone');
     this.selectScale = document.getElementById('select-scale');
     this.rangeRootFreq = document.getElementById('range-root-freq');
     this.valRootFreq = document.getElementById('val-root-freq');
@@ -401,7 +404,18 @@ class App {
 
     this.selectTimbre.addEventListener('change', (e) => {
       this.audio.setTimbre(e.target.value);
+      this._syncWindChimeControlsUI();
     });
+
+    this.selectChimeStyle?.addEventListener('change', (e) => {
+      this.audio.setChimeStyle(e.target.value);
+    });
+
+    this.selectChimeTone?.addEventListener('change', (e) => {
+      this.audio.setChimeTone(e.target.value);
+    });
+
+    this._syncWindChimeControlsUI();
 
     this.selectScale.addEventListener('change', (e) => {
       this.audio.setScale(e.target.value);
@@ -1427,6 +1441,8 @@ class App {
     };
 
     const timbre = this.audio.timbre || 'tectonic';
+    const chimeStyle = this.audio.chimeStyle || 'tubular';
+    const chimeTone = this.audio.chimeTone || 'clean';
     const vol = this.audio.volume ?? 0.8;
     const events = st.audioEvents;
     const windowSec = 0.08;
@@ -1437,7 +1453,7 @@ class App {
       const mag = Math.max(0.2, ev.quake.mag ?? 1.5);
       const magNorm = Math.min(1, Math.max(0, (mag - 0.5) / 6.0));
       const dur = 1.1 + magNorm * 5.1;
-      const maxEnd = ev.timeSec + dur + 1.6;
+      const maxEnd = ev.timeSec + dur + 2.8;
       if (maxEnd < tSec) {
         st.specEventStartIdx += 1;
       } else {
@@ -1454,12 +1470,7 @@ class App {
       const magNorm = Math.min(1, Math.max(0, (mag - 0.5) / 6.0));
       const depth = Math.max(0, Math.min(650, ev.quake.depth ?? 10));
       const depthNorm = 1 - depth / 650;
-      const duration = 1.1 + magNorm * 5.1;
-      const isAbyssal = timbre === 'abyssal';
-      const isSubpulse = timbre === 'subpulse';
-      const sDelay = !isAbyssal && !isSubpulse ? 0.06 + (1 - depthNorm) * 0.07 : 0;
-      const attack = isAbyssal ? 0.38 + magNorm * 0.55 : isSubpulse ? 0.025 : sDelay + 0.055;
-      const totalDuration = isAbyssal ? duration + 1.4 : sDelay + duration;
+      const { attack, totalDuration } = this.audio.getVoiceProfile(magNorm, depthNorm, timbre, chimeStyle);
       if (dt > totalDuration) continue;
 
       activeCount += 1;
@@ -1485,14 +1496,52 @@ class App {
       const subGR = Math.sin(subTheta);
 
       const amp = Math.min(1.0, gainLevel * env * 2.1);
+
+      if (timbre === 'windchime') {
+        const chimeF = freq * 2;
+        const toneScale = chimeTone === 'dark' ? 0.45 : chimeTone === 'bright' ? 1.15 : 1.0;
+        addPeak(instL, freq, amp * 0.45 * subGL, 0.042);
+        addPeak(instR, freq, amp * 0.45 * subGR, 0.042);
+        addPeak(instL, chimeF, amp * 0.9 * gL, 0.042);
+        addPeak(instR, chimeF, amp * 0.9 * gR, 0.042);
+
+        if (chimeStyle === 'bamboo') {
+          addPeak(instL, chimeF * 2.02, amp * 0.35 * toneScale * gL, 0.04);
+          addPeak(instR, chimeF * 2.02, amp * 0.35 * toneScale * gR, 0.04);
+          addPeak(instL, chimeF * 3.04, amp * 0.16 * toneScale * gL, 0.038);
+          addPeak(instR, chimeF * 3.04, amp * 0.16 * toneScale * gR, 0.038);
+        } else if (chimeStyle === 'bowl') {
+          addPeak(instL, chimeF * 2.71, amp * 0.32 * toneScale * gL, 0.04);
+          addPeak(instR, chimeF * 2.71, amp * 0.32 * toneScale * gR, 0.04);
+        } else if (chimeStyle === 'crystal') {
+          addPeak(instL, chimeF * 2.0, amp * 0.38 * toneScale * gL, 0.04);
+          addPeak(instR, chimeF * 2.0, amp * 0.38 * toneScale * gR, 0.04);
+          addPeak(instL, chimeF * 3.0, amp * 0.24 * toneScale * gL, 0.038);
+          addPeak(instR, chimeF * 3.0, amp * 0.24 * toneScale * gR, 0.038);
+        } else {
+          const modeDecay = Math.max(0.1, 1 - dt / Math.max(0.25, totalDuration * 0.42));
+          addPeak(instL, chimeF * 2.756, amp * 0.35 * modeDecay * toneScale * gL, 0.04);
+          addPeak(instR, chimeF * 2.756, amp * 0.35 * modeDecay * toneScale * gR, 0.04);
+        }
+
+        for (let i = 0; i < waveLen; i++) {
+          const wt = tSec + (i / waveLen) * windowSec;
+          const sSub = Math.sin(2 * Math.PI * freq * wt) * amp * 0.25;
+          const sChime = Math.sin(2 * Math.PI * chimeF * wt) * amp * 0.45;
+          waveL[i] += sSub * subGL + sChime * gL;
+          waveR[i] += sSub * subGR + sChime * gR;
+        }
+        continue;
+      }
+
       addPeak(instL, freq, amp * subGL, 0.042);
       addPeak(instR, freq, amp * subGR, 0.042);
 
-      if (isSubpulse) {
+      if (timbre === 'subpulse') {
         const subF = Math.max(24, freq * 0.5);
         addPeak(instL, subF, amp * 0.7 * subGL, 0.045);
         addPeak(instR, subF, amp * 0.7 * subGR, 0.045);
-      } else if (isAbyssal) {
+      } else if (timbre === 'abyssal') {
         const subF = Math.max(24, freq * 0.5);
         addPeak(instL, subF, amp * 0.5 * subGL, 0.045);
         addPeak(instR, subF, amp * 0.5 * subGR, 0.045);
@@ -2230,6 +2279,11 @@ class App {
     }
   }
 
+  _syncWindChimeControlsUI() {
+    if (!this.windchimeControls || !this.selectTimbre) return;
+    this.windchimeControls.style.display = this.selectTimbre.value === 'windchime' ? 'flex' : 'none';
+  }
+
   async ensureAudioStartedForRecording(channels, audioQuality) {
     if (audioQuality) {
       this.audio.setAudioQuality(audioQuality);
@@ -2237,6 +2291,8 @@ class App {
     if (!this.audio.ctx || !this.audio.enabled) {
       await this.audio.init();
       this.audio.setVolume(Number(this.rangeVolume?.value ?? 80) / 100);
+      this.audio.setChimeStyle(this.selectChimeStyle?.value || 'tubular');
+      this.audio.setChimeTone(this.selectChimeTone?.value || 'clean');
       this.audio.setTimbre(this.selectTimbre?.value || 'tectonic');
       this.audio.setScale(this.selectScale?.value || 'dorian');
       this.audio.setRootFreq(Number(this.rangeRootFreq?.value ?? 36.7));
@@ -2318,9 +2374,18 @@ class App {
       }
       this._preCenteredId = null;
     }
+    if (settings.chimeStyle) {
+      if (this.selectChimeStyle) this.selectChimeStyle.value = settings.chimeStyle;
+      this.audio.setChimeStyle(settings.chimeStyle);
+    }
+    if (settings.chimeTone) {
+      if (this.selectChimeTone) this.selectChimeTone.value = settings.chimeTone;
+      this.audio.setChimeTone(settings.chimeTone);
+    }
     if (settings.timbre && this.selectTimbre) {
       this.selectTimbre.value = settings.timbre;
       this.audio.setTimbre(settings.timbre);
+      this._syncWindChimeControlsUI();
     }
     if (settings.scale && this.selectScale) {
       this.selectScale.value = settings.scale;
@@ -2382,6 +2447,8 @@ class App {
     if (params.has('maxMag')) overrides.maxMag = Number(params.get('maxMag'));
     if (params.has('speed')) overrides.speed = Number(params.get('speed'));
     if (params.has('timbre')) overrides.timbre = params.get('timbre');
+    if (params.has('chimeStyle')) overrides.chimeStyle = params.get('chimeStyle');
+    if (params.has('chimeTone')) overrides.chimeTone = params.get('chimeTone');
     if (params.has('scale')) overrides.scale = params.get('scale');
     if (params.has('rootFreq')) overrides.rootFreq = Number(params.get('rootFreq'));
     if (params.has('volume')) overrides.volume = Number(params.get('volume'));
@@ -2566,7 +2633,8 @@ class App {
       renderOfflineAudioAndUpload: async (opts = {}, audioEndpoint = '/__recorder_audio') => {
         const st = this._offlineRender;
         if (!st) throw new Error('Offline render not prepared');
-        const durationSec = Math.max(0.5, st.clockMs / 1000 + 1.5);
+        const tailSec = this.audio.timbre === 'windchime' ? 2.8 : 1.5;
+        const durationSec = Math.max(0.5, st.clockMs / 1000 + tailSec);
         const channels = Number(opts.channels ?? this.audio.recordingChannelCount ?? this.audio.channelCount ?? 2);
         const audioQuality = opts.audioQuality || this.audio.audioQuality || 'high';
 
@@ -2578,6 +2646,8 @@ class App {
           droneEnabled: Boolean(opts.drone ?? this.droneEnabled),
           volume: this.audio.volume,
           timbre: this.audio.timbre,
+          chimeStyle: this.audio.chimeStyle,
+          chimeTone: this.audio.chimeTone,
           scale: this.audio.scale,
           rootFreq: this.audio.rootFreq,
         });
@@ -2673,6 +2743,11 @@ class App {
     const progressBar = document.getElementById('rec-progress-bar');
     const channelsSelect = document.getElementById('rec-channels');
     const audioQualitySelect = document.getElementById('rec-audio-quality');
+    const recTimbreSelect = document.getElementById('rec-timbre');
+    const recChimeStyleRow = document.getElementById('rec-chime-style-row');
+    const recChimeToneRow = document.getElementById('rec-chime-tone-row');
+    const recChimeStyleSelect = document.getElementById('rec-chime-style');
+    const recChimeToneSelect = document.getElementById('rec-chime-tone');
     const multichannelNote = document.getElementById('rec-multichannel-note');
     const filenameInput = document.getElementById('rec-filename');
     const recToast = document.getElementById('rec-toast');
@@ -2705,6 +2780,14 @@ class App {
     };
     channelsSelect?.addEventListener('change', syncMultichannelNote);
     audioQualitySelect?.addEventListener('change', syncMultichannelNote);
+
+    const syncRecChimeRows = () => {
+      const isChime = (recTimbreSelect?.value || 'tectonic') === 'windchime';
+      recChimeStyleRow?.classList.toggle('hidden', !isChime);
+      recChimeToneRow?.classList.toggle('hidden', !isChime);
+    };
+    recTimbreSelect?.addEventListener('change', syncRecChimeRows);
+    syncRecChimeRows();
 
     if (!btnOpen || !backdrop) return;
 
@@ -2780,6 +2863,8 @@ class App {
       const maxMag = Number(document.getElementById('rec-max-mag')?.value ?? 10);
       const speed = Number(document.getElementById('rec-speed')?.value ?? 480);
       const timbre = document.getElementById('rec-timbre')?.value || this.selectTimbre?.value || 'tectonic';
+      const chimeStyle = document.getElementById('rec-chime-style')?.value || this.selectChimeStyle?.value || 'tubular';
+      const chimeTone = document.getElementById('rec-chime-tone')?.value || this.selectChimeTone?.value || 'clean';
       const scale = document.getElementById('rec-scale')?.value || this.selectScale?.value || 'dorian';
       const rootFreq = Number(document.getElementById('rec-root-freq')?.value ?? this.audio.rootFreq ?? 36.7);
       const channels = Number(document.getElementById('rec-channels')?.value ?? this.audio.channelCount ?? 2);
@@ -2814,6 +2899,8 @@ class App {
         max_mag: maxMag,
         speed,
         timbre,
+        chime_style: chimeStyle,
+        chime_tone: chimeTone,
         scale,
         root_freq: rootFreq,
         volume: Math.round((this.audio?.volume ?? 0.8) * 100),
@@ -2856,6 +2943,11 @@ class App {
         '--max-mag', String(cfg.max_mag),
         '--speed', String(cfg.speed),
         '--timbre', cfg.timbre,
+      );
+      if (cfg.timbre === 'windchime') {
+        parts.push('--chime-style', cfg.chime_style, '--chime-tone', cfg.chime_tone);
+      }
+      parts.push(
         '--scale', cfg.scale,
         '--root-freq', String(cfg.root_freq),
         '--channels', String(cfg.channels)
@@ -2923,6 +3015,12 @@ class App {
       const recChannelsEl = document.getElementById('rec-channels');
       if (recChannelsEl && this.audio && !this.recorder.isRecording) {
         recChannelsEl.value = String(this.audio.recordingChannelCount ?? this.audio.channelCount ?? 2);
+      }
+      if (!this.recorder.isRecording) {
+        if (recTimbreSelect && this.selectTimbre) recTimbreSelect.value = this.selectTimbre.value;
+        if (recChimeStyleSelect && this.selectChimeStyle) recChimeStyleSelect.value = this.selectChimeStyle.value;
+        if (recChimeToneSelect && this.selectChimeTone) recChimeToneSelect.value = this.selectChimeTone.value;
+        syncRecChimeRows();
       }
       syncMultichannelNote();
       syncBrowserLimitNotice();
@@ -3043,6 +3141,8 @@ class App {
         const maxMag = Number(document.getElementById('rec-max-mag')?.value ?? 10);
         const speed = Number(document.getElementById('rec-speed')?.value ?? 480);
         const timbre = document.getElementById('rec-timbre')?.value || this.selectTimbre?.value;
+        const chimeStyle = document.getElementById('rec-chime-style')?.value || this.selectChimeStyle?.value;
+        const chimeTone = document.getElementById('rec-chime-tone')?.value || this.selectChimeTone?.value;
         const scale = document.getElementById('rec-scale')?.value || this.selectScale?.value;
         const rootFreq = Number(document.getElementById('rec-root-freq')?.value ?? this.audio.rootFreq);
         const channels = Number(document.getElementById('rec-channels')?.value ?? this.audio.channelCount ?? 2);
@@ -3068,6 +3168,8 @@ class App {
           maxMag,
           speed,
           timbre,
+          chimeStyle,
+          chimeTone,
           scale,
           rootFreq,
           channels,

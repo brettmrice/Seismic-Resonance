@@ -527,6 +527,8 @@ def run_single_recording(cfg: dict) -> Path:
             "maxMag": max_mag,
             "speed": cfg.get("speed", 360),
             "timbre": cfg.get("timbre", "tectonic"),
+            "chimeStyle": cfg.get("chime_style", "tubular"),
+            "chimeTone": cfg.get("chime_tone", "clean"),
             "scale": cfg.get("scale", "dorian"),
             "rootFreq": cfg.get("root_freq", 36.7),
             "volume": cfg.get("volume", 80),
@@ -840,7 +842,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--min-mag", type=float, help="Minimum magnitude filter")
     p.add_argument("--max-mag", type=float, help="Maximum magnitude filter")
     p.add_argument("--speed", type=int, help="Stream speed multiplier (e.g. 60, 180, 360, 900)")
-    p.add_argument("--timbre", choices=["tectonic", "subpulse", "abyssal"], help="Synth voice timbre")
+    p.add_argument("--timbre", choices=["tectonic", "subpulse", "abyssal", "windchime"], help="Synth voice timbre")
+    p.add_argument("--chime-style", choices=["tubular", "bamboo", "bowl", "crystal"], help="Wind chime voice style (when --timbre windchime)")
+    p.add_argument("--chime-tone", choices=["clean", "dark", "bright"], help="Wind chime tone voicing (when --timbre windchime)")
     p.add_argument("--scale", choices=["dorian", "phrygian", "pentatonic", "just"], help="Harmonic scale")
     p.add_argument("--root-freq", type=float, help="Root frequency in Hz (27.5 - 65.4)")
     p.add_argument("--volume", type=int, help="Master volume (0 - 100)")
@@ -881,7 +885,7 @@ def merge_config(args: argparse.Namespace) -> dict:
 
     override_keys = [
         "date", "start_date", "end_date", "feed", "geojson", "offline",
-        "min_mag", "max_mag", "speed", "timbre", "scale", "root_freq",
+        "min_mag", "max_mag", "speed", "timbre", "chime_style", "chime_tone", "scale", "root_freq",
         "volume", "channels", "drone", "plates", "clean_ui", "resolution", "width",
         "height", "fps", "quality", "hdr", "audio_quality", "format", "output_dir",
         "filename_template", "out", "max_duration", "headful",

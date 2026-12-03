@@ -555,6 +555,32 @@ body.asides-hidden .panel-left {
   font-family: inherit;
 }
 
+.windchime-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.windchime-controls .field {
+  margin-bottom: 0;
+}
+
+.windchime-controls select {
+  width: 100%;
+  background: rgba(15, 23, 42, 0.8);
+  color: #e2e8f0;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 6px;
+  padding: 5px 7px;
+  font-size: 11px;
+  font-family: inherit;
+}
+
 .local-db-actions {
   display: grid;
   grid-template-columns: 1fr auto;

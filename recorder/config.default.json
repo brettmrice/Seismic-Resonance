@@ -9,6 +9,8 @@
   "max_mag": 10.0,
   "speed": 480,
   "timbre": "tectonic",
+  "chime_style": "tubular",
+  "chime_tone": "clean",
   "scale": "dorian",
   "root_freq": 36.7,
   "volume": 80,

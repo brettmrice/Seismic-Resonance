@@ -152,6 +152,21 @@ class TestRecorderCLI(unittest.TestCase):
         self.assertEqual(pix_fmt, "yuv420p10le")
         self.assertIn("-x265-params", args)
 
+    def test_windchime_timbre_style_and_tone_config(self):
+        default_cfg = record.merge_config(record.parse_args([]))
+        self.assertEqual(default_cfg["timbre"], "tectonic")
+        self.assertEqual(default_cfg["chime_style"], "tubular")
+        self.assertEqual(default_cfg["chime_tone"], "clean")
+
+        for style in ("tubular", "bamboo", "bowl", "crystal"):
+            for tone in ("clean", "dark", "bright"):
+                cfg = record.merge_config(
+                    record.parse_args(["--timbre", "windchime", "--chime-style", style, "--chime-tone", tone])
+                )
+                self.assertEqual(cfg["timbre"], "windchime")
+                self.assertEqual(cfg["chime_style"], style)
+                self.assertEqual(cfg["chime_tone"], tone)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

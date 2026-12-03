@@ -29,7 +29,7 @@ An interactive 3D/2D WebGL global earthquake visualization and real-time sub-bas
   - Replay global activity at `60×`, `180×`, `360×`, `480×`, or `900×` speed, pause/resume the stream from the header, or switch to *Live Only* to listen strictly for newly arriving earthquakes.
   - **Cinema Mode & Idle UI Hiding:** Side panels and top controls automatically fade away after 10 seconds of inactivity (or enter **Cinema Mode** / **Fullscreen** manually) with magnitude-based auto-zoom tracking active earthquakes.
 - **Low-Frequency Sub-Bass & Surround Synthesizer (`src/audio.js`):**
-  - **Voice Timbres:** *Tectonic Rumble (Sub + Noise)*, *Sub-Bass Pulse (Pure Deep)*, and *Abyssal Pad (Slow Swell)*.
+  - **Voice Timbres:** *Tectonic Rumble (Sub + Noise)*, *Sub-Bass Pulse (Pure Deep)*, *Abyssal Pad (Slow Swell)*, and *Low-Frequency Wind Chime (Resonant)* with four chime styles (*Deep Tubular Metal*, *Hollow Bamboo / Wood*, *Temple Singing Bowl*, *Crystalline Harmonic*) and three tone voicings (*Clean Resonant*, *Dark Subterranean*, *Bright Extended*).
   - **Harmonic Scales:** *Deep Dorian*, *Phrygian Dominant*, *Minor Pentatonic*, and *Just Intonation Drone*.
   - **Speaker Layouts:** `1.0 (Mono)`, `2.0 (Stereo)`, `4.0 (Quad)`, `5.1 (Surround + LFE)`, and `7.1 (Surround + LFE)` with dedicated LFE sub-bass routing.
   - **Adjustable Root & Drone:** Tune the root frequency (`27.5 Hz–65.4 Hz`), adjust master volume, and toggle a continuous **41 Hz Earth Drone**.
