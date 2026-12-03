@@ -107,10 +107,9 @@ export function getFallbackISSTLE() {
 }
 
 /**
- * Fetches live ISS TLE from CelesTrak (or wheretheiss.at fallback) with 6h localStorage cache.
- * Always resolves to a valid TLE object (falling back to built-in TLE if offline).
+ * Synchronously reads a fresh ISS TLE from localStorage if present and within TTL.
  */
-export async function fetchLatestISSTLE() {
+export function getCachedISSTLE() {
   try {
     if (typeof localStorage !== 'undefined') {
       const raw = localStorage.getItem(TLE_CACHE_KEY);
@@ -125,6 +124,16 @@ export async function fetchLatestISSTLE() {
   } catch {
     // Ignore localStorage read/parse errors
   }
+  return null;
+}
+
+/**
+ * Fetches live ISS TLE from CelesTrak (or wheretheiss.at fallback) with 6h localStorage cache.
+ * Always resolves to a valid TLE object (falling back to built-in TLE if offline).
+ */
+export async function fetchLatestISSTLE() {
+  const cached = getCachedISSTLE();
+  if (cached) return cached;
 
   const endpoints = [
     {

@@ -6,7 +6,7 @@
 
 import * as THREE from '../vendor/three.module.min.js';
 import { triangulateGeoPolygon } from './triangulate.js';
-import { fetchLatestISSTLE, getFallbackISSTLE, propagateISS, sampleISSTrail } from './iss.js';
+import { fetchLatestISSTLE, getCachedISSTLE, getFallbackISSTLE, propagateISS, sampleISSTrail } from './iss.js';
 
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
@@ -299,12 +299,16 @@ export class SeismicMap {
     this.showISS = true;
     this.followISS = false;
     this.onFollowISSChange = null;
-    this._issTLE = getFallbackISSTLE();
+    const cachedTLE = getCachedISSTLE();
+    this._issTLE = cachedTLE || getFallbackISSTLE();
     this._issState = null;
     this.hoveredISS = null;
-    fetchLatestISSTLE().then((tle) => {
-      if (tle) this._issTLE = tle;
-    });
+    this._issTLEPromise = cachedTLE
+      ? Promise.resolve(cachedTLE)
+      : fetchLatestISSTLE().then((tle) => {
+          if (tle) this._issTLE = tle;
+          return tle;
+        });
 
     this.quakes = [];
     this.activeWaves = [];
@@ -2010,6 +2014,10 @@ export class SeismicMap {
         fetch('data/land-110m.geojson'),
         fetch('data/tectonic-plates.geojson'),
         fetch('data/stars.json'),
+        Promise.race([
+          this._issTLEPromise,
+          new Promise((r) => setTimeout(r, 1500)),
+        ]),
       ]);
       if (landRes.ok) {
         const landJson = await landRes.json();
@@ -3294,7 +3302,10 @@ export class SeismicMap {
         // Orient along velocity vector with nadir-pointing belly
         const nextDate = new Date(solarDate.getTime() + 5000);
         const nextState = propagateISS(nextDate, this._issTLE);
-        morphPointCPU(nextState.lon, nextState.lat, rISS, m, 0, this.rotLon, this.rotLat, pan2DX, pan2DY, this._tmpVec);
+        let nextLon = nextState.lon;
+        if (nextLon - state.lon > 180) nextLon -= 360;
+        else if (nextLon - state.lon < -180) nextLon += 360;
+        morphPointCPU(nextLon, nextState.lat, rISS, m, 0, this.rotLon, this.rotLat, pan2DX, pan2DY, this._tmpVec);
         const radial = this._tmpNormal.copy(this._issGroup.position).normalize();
         this._issGroup.up.copy(radial);
         this._issGroup.lookAt(this._tmpVec);

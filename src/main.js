@@ -1018,8 +1018,9 @@ class App {
         this._syncStreamToggleUI();
       }
 
-      // Trigger real-time incoming earthquakes
-      if (!isInitial && newlyArrived.length > 0) {
+      // Trigger real-time incoming earthquakes in live mode only;
+      // in stream mode new quakes enter filteredQuakes and play chronologically.
+      if (!isInitial && this.mode === 'live' && newlyArrived.length > 0) {
         newlyArrived
           .filter((q) => q.mag >= this.minMag && q.mag <= this.maxMag)
           .slice(-5)
@@ -1047,6 +1048,9 @@ class App {
     this._renderEventList();
     if (resetStream) {
       this._resetStreamCursor();
+    } else if (this.mode === 'stream') {
+      const nextIdx = this.filteredQuakes.findIndex((q) => q.time > this.streamCursorTime);
+      this.streamIdx = nextIdx === -1 ? this.filteredQuakes.length : nextIdx;
     }
   }
 
@@ -2511,6 +2515,8 @@ class App {
 
         this.mode = 'stream';
         this._resetStreamCursor();
+        this.map.setSolarTime(this.streamCursorTime);
+        this._setDatetimeDisplay(this.streamCursorTime);
         this.map.lastUserNavTime = 0;
 
         this.recorder.compositeCanvas = document.createElement('canvas');
